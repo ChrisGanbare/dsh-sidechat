@@ -1,0 +1,49 @@
+{
+  "format": 1,
+  "title": {
+    "en": "dsh-sidechat",
+    "zh": "侧聊"
+  },
+  "description": {
+    "en": "Side chats for DeepSeek Harness, with selection/direct entry, native child sessions, backhaul and save.",
+    "zh": "DeepSeek Harness 侧聊：划词/直达入口、原生子会话、回传与保存。"
+  },
+  "metadata": {},
+  "plugins": [
+    {
+      "name": "@local/dsh-sidechat",
+      "title": {
+        "en": "Side chats",
+        "zh": "侧聊"
+      },
+      "description": {
+        "en": "Open a selection or direct side chat using a native child session, then send findings back to the source session.",
+        "zh": "划词或直达打开侧聊，使用原生子会话，可回传来源会话。"
+      },
+      "icon": "../icon.svg",
+      "author": "ChrisGanbare",
+      "homepage": "https://github.com/ChrisGanbare/dsh-sidechat",
+      "repository": {
+        "url": "https://github.com/ChrisGanbare/dsh-sidechat"
+      },
+      "metadata": {
+        "keywords": ["dsh-plugin", "sidechat", "deepseek-harness"],
+        "labels": []
+      },
+      "versions": [
+        {
+          "version": "0.1.0",
+          "publishTimestamp": 1796299327,
+          "source": {
+            "type": "git",
+            "url": "https://github.com/ChrisGanbare/dsh-sidechat.git",
+            "commit": "c3638fc3accd21afbc36e164f8856f9a2c8e6571"
+          },
+          "engines": {
+            "dsh": "0.2.2-rc.5"
+          }
+        }
+      ]
+    }
+  ]
+}

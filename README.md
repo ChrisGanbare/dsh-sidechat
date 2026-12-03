@@ -89,7 +89,8 @@ child 使用官方 Conversation/Composer，可继续多轮。顶部窄条提供�
 
 1. 给 GitHub 仓库加 `dsh-plugin` topic（支持自动抓取的市场会索引公开仓库）；
 2. 保留完整 40 位 commit SHA，市场条目使用 `git+<repo>.git#<sha>`；
-3. 索引条目可回退到本 README 作为详情文档。
+3. 索引条目可回退到本 README 作为详情文档；
+4. 本仓库自带自托管索引：`https://raw.githubusercontent.com/ChrisGanbare/dsh-sidechat/main/market/index.json`，可添加到 DSH 插件市场的 Index sources。
 
 ## 开发
 

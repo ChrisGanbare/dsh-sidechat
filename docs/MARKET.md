@@ -35,6 +35,23 @@ git+https://github.com/ChrisGanbare/dsh-sidechat.git#<40-char-commit-sha>
 - category：建议 `productivity` / `conversation`（以目标市场目录为准）
 - engines.dsh：`0.2.2-rc.5`
 
+## 可直接使用的 format 1 索引
+
+本仓库自带的索引文件：`market/index.json`
+
+用户可在 DSH **插件市场 → Index sources** 添加：
+
+```text
+https://raw.githubusercontent.com/ChrisGanbare/dsh-sidechat/main/market/index.json
+```
+
+该索引条目固定使用初始代码提交：
+
+```text
+git+https://github.com/ChrisGanbare/dsh-sidechat.git#c3638fc3accd21afbc36e164f8856f9a2c8e6571
+```
+
+
 ## 提交方式
 
 1. 合并 `release/v0.1.0` PR 到 `main`。
