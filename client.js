@@ -16,7 +16,7 @@ window.__ModuleLoader__.load({
     const PENDING_KEY = 'dsh-sidechat:pending:' + window.location.origin
     const TITLES_KEY = 'dsh-sidechat:titles:' + window.location.origin
     try {
-      const storedTitles = JSON.parse(window.sessionStorage.getItem(TITLES_KEY) ?? '[]')
+      const storedTitles = JSON.parse(window.localStorage.getItem(TITLES_KEY) ?? '[]')
       if (Array.isArray(storedTitles)) {
         for (const item of storedTitles) {
           if (Array.isArray(item) && typeof item[0] === 'string' && typeof item[1] === 'string') childTitles.set(item[0], item[1])
@@ -43,7 +43,7 @@ window.__ModuleLoader__.load({
       try { window.sessionStorage.setItem(DRAFTS_KEY, JSON.stringify([...drafts.values()])) } catch {}
     }
     function persistChildTitles() {
-      try { window.sessionStorage.setItem(TITLES_KEY, JSON.stringify([...childTitles.entries()])) } catch {}
+      try { window.localStorage.setItem(TITLES_KEY, JSON.stringify([...childTitles.entries()])) } catch {}
     }
     function persistPending() {
       try { window.sessionStorage.setItem(PENDING_KEY, JSON.stringify([...pendingDrafts.entries()])) } catch {}
@@ -208,8 +208,8 @@ window.__ModuleLoader__.load({
       const seqKey = 'dsh-sidechat:seq:' + window.location.origin + ':' + sourceSessionId
       let seq = 1
       try {
-        seq = Number(window.sessionStorage.getItem(seqKey) ?? '0') + 1
-        window.sessionStorage.setItem(seqKey, String(seq))
+        seq = Number(window.localStorage.getItem(seqKey) ?? '0') + 1
+        window.localStorage.setItem(seqKey, String(seq))
       } catch {}
       const title = '侧边聊天 ' + seq
       drafts.set(sidechatId, {
@@ -285,6 +285,7 @@ window.__ModuleLoader__.load({
     }
 
     function OpenButton(props) {
+      const session = props.useSession(value => value)
       React.useEffect(() => {
         const inputActions = props.inputActions
         if (inputActions === undefined || typeof inputActions?.insertQuote !== 'function') return undefined
@@ -304,9 +305,12 @@ window.__ModuleLoader__.load({
         draftListeners.add(apply)
         return () => { draftListeners.delete(apply) }
       }, [props.sessionId, props.inputActions])
+      if (session?.blank === true || (session?.awaitingFirstTurn === true && session?.running !== true)) return null
+      const linked = childParents.get(props.sessionId)
+      const sourceSessionId = linked?.parentSessionId ?? props.sessionId
       return h('button', {
         type: 'button', title: '打开侧聊', style: styles.iconButton,
-        onClick: () => openDraft(props.sessionId, '', 'recent'),
+        onClick: () => openDraft(sourceSessionId, '', 'recent'),
       }, '侧聊')
     }
 
@@ -344,12 +348,45 @@ window.__ModuleLoader__.load({
           setBusy(false)
         }
       }
+      const retryDraft = async () => {
+        setBusy(true); setError('')
+        try {
+          const result = await rpc('retry', { sidechatId: draft.sidechatId })
+          const chat = result?.chat
+          if (chat !== undefined && typeof chat.childId === 'string' && typeof chat.parentSessionId === 'string' && chat.status === 'child') {
+            childParents.set(chat.childId, { sidechatId: chat.sidechatId, parentSessionId: chat.parentSessionId })
+            childTitles.set(chat.childId, chat.title ?? draft.title ?? '侧边聊天')
+            persistChildTitles()
+            drafts.delete(draft.sidechatId)
+            persistDrafts()
+            openChild(chat.childId, chat.parentSessionId, chat.sidechatId)
+            try { onClose?.() } catch {}
+            return
+          }
+          if (chat?.status === 'promoted' || typeof result?.promotedSessionId === 'string') {
+            setError('已保存为独立会话：' + (chat?.promotedSessionId ?? result.promotedSessionId))
+            return
+          }
+          if (chat?.status === 'create-failed') {
+            setError(chat.error ?? '创建未完成；请重新发送或新建侧聊')
+            return
+          }
+          setError(chat?.error ?? '仍未恢复，稍后再试')
+        } catch (failure) {
+          setError(String(failure?.message ?? failure))
+        } finally {
+          setBusy(false)
+        }
+      }
       return h('div', { style: styles.draftChat },
         h('div', { style: styles.draftBody },
           h('div', { style: styles.draftEmpty },
             draft.quote === '' ? '基于当前会话的新侧边聊天' : '已引用选区，输入问题后发送'),
           draft.quote === '' ? null : h('div', { style: styles.quote }, draft.quote),
-          error === '' ? null : h('div', { style: styles.error }, error),
+          error === '' ? null : h('div', { style: { display: 'flex', alignItems: 'flex-start', gap: 8, flexWrap: 'wrap' } },
+            h('div', { style: styles.error }, error),
+            h('button', { type: 'button', style: styles.toolbarButton, disabled: busy, onClick: () => void retryDraft() }, '重试恢复'),
+          ),
         ),
         h('div', { style: styles.draftComposer },
           h('textarea', {
