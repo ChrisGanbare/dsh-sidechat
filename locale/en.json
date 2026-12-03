@@ -1,0 +1,6 @@
+{
+  "meta": {
+    "title": "Side chats",
+    "description": "Open a selection or direct side chat using a native child session, then send findings back to the source session."
+  }
+}

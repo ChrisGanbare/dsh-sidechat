@@ -1,0 +1,37 @@
+{
+  "name": "@local/dsh-sidechat",
+  "version": "0.1.0",
+  "private": true,
+  "os": ["win32"],
+  "description": "Side chats for DeepSeek Harness: selection or direct entry, native child conversation, backhaul to the source session.",
+  "repository": { "type": "git", "url": "git+https://github.com/ChrisGanbare/dsh-sidechat.git" },
+  "homepage": "https://github.com/ChrisGanbare/dsh-sidechat#readme",
+  "keywords": ["dsh", "dsh-plugin", "sidechat", "deepseek-harness"],
+  "type": "module",
+  "engines": { "dsh": "0.2.2-rc.5" },
+  "exports": {
+    ".": "./index.js",
+    "./client": "./client.js",
+    "./locale/*.json": "./locale/*.json",
+    "./icon": "./icon.svg",
+    "./package.json": "./package.json"
+  },
+  "files": ["index.js", "client.js", "cordis.patch.yml", "locale/*.json", "icon.svg", "README.md"],
+  "dsh": {
+    "bundle": { "patch": "./cordis.patch.yml" },
+    "client": {
+      "platform": "web",
+      "immediately": true,
+      "inject": [
+        "@deepseek-ai/dsh-client-connection",
+        "@deepseek-ai/dsh-client-locale",
+        "@deepseek-ai/dsh-client-resources",
+        "@deepseek-ai/dsh-client-ui-chat",
+        "@deepseek-ai/dsh-client-ui-conversation",
+        "@deepseek-ai/dsh-client-ui-renderer",
+        "@deepseek-ai/dsh-client-ui-session",
+        "@deepseek-ai/dsh-client-ui-sidebar-right"
+      ]
+    }
+  }
+}
