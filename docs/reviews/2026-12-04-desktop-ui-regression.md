@@ -12,6 +12,8 @@ Code loaded: `085b96b` Host/Client, renderer reload for the composer-entry follo
 5. **Child selection bubble** — selecting the child user message showed `添加到对话 | 插入主会话草稿 | 回传主会话`.
 6. **Composer direct entry** — after the follow-up, the main composer shows `侧聊`; clicking it opens a new draft tab `侧边聊天 4` with the same placeholder and disabled empty send.
 7. **Save to source** — after the prompt-verification fix and full restart, `保存到来源` returned `已保存为独立会话: 2870aab9-9522-4720-9461-50807e8c9d3f`.
+8. **Main-session selection** — in a clean session `主会话划词测试`, selecting the assistant reply showed `添加到对话 | 在侧边聊天中提问`; clicking `在侧边聊天中提问` opened a selection draft with `已引用选区` and the selected text as quote.
+9. **Backhaul** — in a child created from that selection draft, selecting the `回传成功` reply and clicking `回传主会话` wrote a `deliveries` entry with `status: "unknown"` and the correct target session; the source session then showed `收到执行请求` and started processing. The browser alert text was not observed in the accessibility tree, so the Host record and source receipt are the evidence.
 
 ## Defects found and fixed during this pass
 
@@ -20,11 +22,11 @@ Code loaded: `085b96b` Host/Client, renderer reload for the composer-entry follo
 
 ## Not covered by this pass
 
-- Main-session selection bubble (the visible text was inside a tool/status block and did not trigger it; the child selection bubble did work).
-- Clicking `回传主会话` / `插入主会话草稿` (would inject a message into the running main session).
+- Native alert text after backhaul (the delivery itself is verified through the index and source receipt).
+- `插入主会话草稿`.
 - Error/retry states beyond the first-question failure observed above.
 
-These remain for the next UI gate; they are not claimed as verified here.
+These remain for a later UI gate; they are not claimed as verified here.
 
 ## Shutdown observation
 
