@@ -39,7 +39,8 @@ These are **not** claimed and are outside the review scope:
 | promote with unknown root does not create a second root | no duplicate root |
 | duplicate offline delivery returns unknown without followup | no duplicate/false success |
 | first delivery while source is offline returns unknown, not RPC error | offline is unknown, not failure |
-| promote does not attach to a different Workspace without explicit choice | no Workspace switching |
+| promote does not attach to a different Workspace without evidence | no Workspace switching |
+| default save reuses the recorded original Workspace after attach failure | retry completes original attach |
 | first user message must exactly match the prompt, including whitespace | no false adoption |
 | prompt is found after memory/system user messages | injected context does not block adoption |
 | activation message ID takes precedence over a later identical message | no spoofed adoption |
@@ -54,7 +55,7 @@ Run:
 pnpm test
 ```
 
-Expected: thirteen `PASS` lines and exit code 0. The test harness creates its own temporary DSH home; a read-only review sandbox cannot execute it, so the recorded run is the execution evidence.
+Expected: fourteen `PASS` lines and exit code 0. The test harness creates its own temporary DSH home; a read-only review sandbox cannot execute it, so the recorded run is the execution evidence.
 
 ## Review scope
 

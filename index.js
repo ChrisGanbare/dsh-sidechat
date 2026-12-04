@@ -406,11 +406,14 @@ export function apply(ctx) {
     let workspace = explicit
     if (workspace === undefined) {
       workspace = candidates.find(item => item.sessionIds.includes(rootId))
-      if (workspace === undefined) {
-        throw new Error(requireEvidence
-          ? '没有任何 Workspace 能证明原 root 存在'
-          : '原 Workspace 不可用；请指定 Workspace 后重试')
-      }
+    }
+    if (workspace === undefined && !requireEvidence && typeof chat.promotingWorkspaceId === 'string') {
+      workspace = ctx.workspaceRegistry.get(chat.promotingWorkspaceId)
+    }
+    if (workspace === undefined) {
+      throw new Error(requireEvidence
+        ? '没有任何 Workspace 能证明原 root 存在'
+        : '原 Workspace 不可用；请指定 Workspace 后重试')
     }
     const hadMembership = workspace.sessionIds.includes(rootId)
     const policyApplied = await applyRootPolicy(chat, rootId)

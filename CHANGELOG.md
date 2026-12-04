@@ -7,7 +7,8 @@ A-实践版可靠性修复（codex 定向复核 PASS）：
 - 单写者事务索引：create/promote/retry/abandon 统一提交，reserved/started 分离；未知状态不自动创建第二个 child/root。
 - 启动对账只读证据；激活消息 ID 优先，其次完整 prompt（允许其前有记忆/系统注入消息）；不自动换 Workspace、不自动建 Workspace；v0.1.0 无 prompt 记录可用 messageId 保存。
 - child composer 的「侧聊」按点击时查询父会话，新建草稿不再继承 child 上下文；child 工具条增加保存目标 Workspace 选择器。
-- 主会话草稿插入在 composer 暂不可写时定时重试；激活已发起但 ID 未落盘时不退回 prompt 匹配。
+- 主会话草稿插入在 composer 暂不可写时定时重试，且只在目标 composer 持有焦点时补插；激活已发起但 ID 未落盘时不退回 prompt 匹配。
+- 默认保存失败后复用记录的原 Workspace 目标；Workspace 目录使用 DSH 的 `path` 字段创建 root。
 - 草稿创建 child 后不自动删除；提供“打开侧聊/关闭草稿”；失败提供“重试恢复/放弃并新建”。
 - 回传只返回 `unknown`；重复操作 ID 不重复入队；来源会话离线也返回 unknown 而不是 RPC 错误。
 - 索引锁按 `realpath` 规范化；关闭后拒绝新提交，悬挂写/查询时保持锁，不把旧写者放给新 Host。

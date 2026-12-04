@@ -60,8 +60,8 @@ dsh plugin --profile desktop add git+https://github.com/ChrisGanbare/dsh-sidecha
 ## 提交方式
 
 1. 合并 `fix/blockers` 到 `main`。
-2. 在合并后的 `main` 上打 tag `v0.1.1`。
-3. 取 `git rev-parse "v0.1.1^{commit}"` 的完整 40 位小写 SHA，更新 `market/index.json` 的 `source.commit`。
+2. 在合并后的 `main` 上，对**代码提交**（包含 `package.json` 0.1.1、Host/Client、测试与文档）打 tag `v0.1.1`。
+3. 单独提交 `market/index.json` 的版本元数据更新；`source.commit` 指向第 2 步 tag 的完整 40 位小写 SHA，而不是这个元数据提交本身。
 4. 若目标市场接受 PR：向该市场的 format 1 index 仓库提交条目；`source.commit` 必须是第 3 步的完整 SHA（DSH format 1 不接受 tag 作为 `source.commit`）。Git 源码安装仍可使用 `#v0.1.1` tag。
 5. 若目标市场自动抓取：确认仓库公开且带 `dsh-plugin` topic，等待索引刷新。
 

@@ -210,7 +210,24 @@ test('duplicate offline delivery returns unknown without followup', async () => 
   } finally { await h.cleanup() }
 })
 
-test('promote does not attach to a different Workspace without explicit choice', async () => {
+test('promote does not attach to a different Workspace without evidence', async () => {
+  const rootEvents = [{ type: 'user/message', data: { content: [{ type: 'text', text: 'q1' }] } }]
+  const h = await createHarness([
+    baseChat({
+      status: 'child',
+      promotingRootId: 'r1',
+      phase: 'creating-root',
+    }),
+  ], { events: { r1: rootEvents } })
+  try {
+    await h.call('list', {})
+    await assert.rejects(h.call('promote', { sidechatId: 's1' }))
+    assert.equal(h.calls.attach, 0, 'must not auto-attach without root membership or explicit choice')
+    assert.equal(h.calls.createRoot, 0)
+  } finally { await h.cleanup() }
+})
+
+test('default save reuses the recorded original Workspace after attach failure', async () => {
   const rootEvents = [{ type: 'user/message', data: { content: [{ type: 'text', text: 'q1' }] } }]
   const h = await createHarness([
     baseChat({
@@ -222,8 +239,9 @@ test('promote does not attach to a different Workspace without explicit choice',
   ], { events: { r1: rootEvents } })
   try {
     await h.call('list', {})
-    await assert.rejects(h.call('promote', { sidechatId: 's1' }))
-    assert.equal(h.calls.attach, 0, 'must not auto-attach to unrelated Workspace')
+    const result = await h.call('promote', { sidechatId: 's1' })
+    assert.equal(typeof result.promotedSessionId, 'string')
+    assert.equal(h.calls.attach, 1)
     assert.equal(h.calls.createRoot, 0)
   } finally { await h.cleanup() }
 })

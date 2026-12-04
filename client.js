@@ -335,6 +335,8 @@ window.__ModuleLoader__.load({
       React.useEffect(() => {
         const inputActions = props.inputActions
         if (inputActions === undefined || typeof inputActions?.insertQuote !== 'function') return undefined
+        const isEditable = element => element instanceof HTMLElement
+          && element.matches('textarea, input:not([type="hidden"]):not([type="file"]), [contenteditable="true"]')
         const apply = id => {
           if (id !== props.sessionId) return false
           const text = pendingDrafts.get(props.sessionId)
@@ -351,8 +353,7 @@ window.__ModuleLoader__.load({
           const button = buttonRef.current
           if (button === null) return false
           const active = document.activeElement
-          if (!(active instanceof HTMLElement)) return false
-          if (!active.matches('textarea, input:not([type="hidden"]), [contenteditable="true"]')) return false
+          if (!isEditable(active)) return false
           let node = button.parentElement
           for (let depth = 0; node !== null && depth < 8; depth += 1, node = node.parentElement) {
             if (node === document.body) return false
@@ -360,12 +361,16 @@ window.__ModuleLoader__.load({
           }
           return false
         }
+        const notify = id => {
+          const active = document.activeElement
+          if (isEditable(active) && !composerHasFocus()) return false
+          return apply(id)
+        }
         const retry = setInterval(() => {
           if (pendingDrafts.has(props.sessionId) && composerHasFocus()) apply(props.sessionId)
         }, 1000)
-        apply(props.sessionId)
-        draftListeners.add(apply)
-        return () => { draftListeners.delete(apply); clearInterval(retry) }
+        draftListeners.add(notify)
+        return () => { draftListeners.delete(notify); clearInterval(retry) }
       }, [props.sessionId, props.inputActions])
       if (typeof props.sessionId !== 'string' || props.sessionId === '') return null
       const openFromCurrent = async () => {
