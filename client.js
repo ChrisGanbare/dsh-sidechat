@@ -120,6 +120,11 @@ window.__ModuleLoader__.load({
         border: '1px solid var(--dsw-alias-border-l3)', background: 'transparent',
         color: 'var(--dsw-alias-label-secondary)', fontSize: 17, lineHeight: 1,
       },
+      composerEntry: {
+        flex: 'none', border: 0, borderRadius: 6, background: 'transparent',
+        color: 'var(--dsw-alias-label-secondary)', fontSize: 12, lineHeight: '24px',
+        padding: '0 6px', cursor: 'pointer',
+      },
       sendIcon: {
         width: 32, height: 32, flex: 'none', borderRadius: 8, border: 0, cursor: 'pointer',
         display: 'flex', alignItems: 'center', justifyContent: 'center',
@@ -334,7 +339,12 @@ window.__ModuleLoader__.load({
         draftListeners.add(apply)
         return () => { draftListeners.delete(apply) }
       }, [props.sessionId, props.inputActions])
-      return null
+      if (typeof props.sessionId !== 'string' || props.sessionId === '') return null
+      return h('button', {
+        type: 'button', title: '新建侧边聊天', 'aria-label': '新建侧边聊天',
+        style: styles.composerEntry,
+        onClick: () => openDraft(props.sessionId, '', 'recent'),
+      }, '侧聊')
     }
 
     function DraftShell({ draft, onClose }) {
