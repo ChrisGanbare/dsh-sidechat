@@ -256,11 +256,11 @@ test('first delivery while source is offline returns unknown, not RPC error', as
 
 test('prompt is found after memory/system user messages', async () => {
   const h = await createHarness([
-    baseChat({ status: 'creating', phase: 'activating' }),
+    baseChat({ status: 'creating', phase: 'activating', messageId: 'm1' }),
   ], {
     childEvents: [
       { type: 'user/message', data: { content: [{ type: 'text', text: 'memory injection' }] } },
-      { type: 'user/message', data: { content: [{ type: 'text', text: 'q1' }] } },
+      { type: 'user/message', data: { id: 'm1', content: [{ type: 'text', text: 'q1' }] } },
     ],
   })
   try {
@@ -308,6 +308,21 @@ test('legacy child without prompt can be saved by activation message ID', async 
     const result = await h.call('promote', { sidechatId: 's1', workspaceId: 'w1' })
     assert.equal(typeof result.promotedSessionId, 'string')
     assert.equal(h.calls.createRoot, 1)
+  } finally { await h.cleanup() }
+})
+
+test('activating without activation ID does not fall back to a later identical prompt', async () => {
+  const h = await createHarness([
+    baseChat({ status: 'creating', phase: 'activating', messageId: undefined }),
+  ], {
+    childEvents: [{ type: 'user/message', data: { content: [{ type: 'text', text: 'q1' }] } }],
+  })
+  try {
+    await h.call('list', {})
+    await assert.rejects(h.call('create', {
+      sidechatId: 's1', sourceSessionId: 'p1', question: 'q1', title: '侧边聊天 1', mode: 'recent',
+    }))
+    assert.equal(h.calls.activation, 0, 'no activation ID means no prompt fallback')
   } finally { await h.cleanup() }
 })
 

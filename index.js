@@ -322,6 +322,7 @@ export function apply(ctx) {
         return true
       }
       if (typeof chat.prompt !== 'string' || chat.prompt.trim() === '') return false
+      if (chat.phase === 'activating') return false
       return events.some(event => {
         if (event?.type !== 'user/message') return false
         const content = event.data?.content
@@ -1021,6 +1022,13 @@ export function apply(ctx) {
       case 'retry': return track(retry(payload))
       case 'abandon': return track(abandon(payload))
       case 'model': return ctx.agentDefaultModel.currentSelection() ?? null
+      case 'workspaces': return {
+        workspaces: ctx.workspaceRegistry.list().map(workspace => ({
+          id: workspace.id,
+          name: workspace.name ?? workspace.title ?? workspace.id,
+          cwd: workspace.cwd ?? null,
+        })),
+      }
       case 'list': return { chats: state.chats }
       case 'health': return {
         ok: reconcileError === undefined,

@@ -25,6 +25,7 @@ Code loaded: `085b96b` Host/Client, renderer reload for the composer-entry follo
 - Native alert text after backhaul (the delivery itself is verified through the index and source receipt).
 - `插入主会话草稿`.
 - Error/retry states beyond the first-question failure observed above.
+- Clicking the child composer `侧聊` after the parent-source fix, and the new Workspace selector; these are code-reviewed and covered by tests where possible, but not re-clicked in the real window.
 
 These remain for a later UI gate; they are not claimed as verified here.
 

@@ -43,6 +43,7 @@ These are **not** claimed and are outside the review scope:
 | first user message must exactly match the prompt, including whitespace | no false adoption |
 | prompt is found after memory/system user messages | injected context does not block adoption |
 | activation message ID takes precedence over a later identical message | no spoofed adoption |
+| activating without activation ID does not fall back to a later identical prompt | no fallback in the started window |
 | legacy child without prompt can be saved by activation message ID | v0.1.0 upgrade works |
 | invalid records do not block list | single bad record isolation |
 | a hanging startup read does not block list | list/health isolation |
@@ -53,7 +54,7 @@ Run:
 pnpm test
 ```
 
-Expected: twelve `PASS` lines and exit code 0. The test harness creates its own temporary DSH home; a read-only review sandbox cannot execute it, so the recorded run is the execution evidence.
+Expected: thirteen `PASS` lines and exit code 0. The test harness creates its own temporary DSH home; a read-only review sandbox cannot execute it, so the recorded run is the execution evidence.
 
 ## Review scope
 

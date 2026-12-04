@@ -120,6 +120,11 @@ window.__ModuleLoader__.load({
         border: '1px solid var(--dsw-alias-border-l3)', background: 'transparent',
         color: 'var(--dsw-alias-label-secondary)', fontSize: 17, lineHeight: 1,
       },
+      workspaceSelect: {
+        maxWidth: 150, height: 22, flex: 'none', borderRadius: 6,
+        border: '1px solid var(--dsw-alias-border-l3)', background: 'transparent',
+        color: 'var(--dsw-alias-label-secondary)', fontSize: 11,
+      },
       composerEntry: {
         flex: 'none', border: 0, borderRadius: 6, background: 'transparent',
         color: 'var(--dsw-alias-label-secondary)', fontSize: 12, lineHeight: '24px',
@@ -337,14 +342,35 @@ window.__ModuleLoader__.load({
         }
         apply(props.sessionId)
         draftListeners.add(apply)
-        return () => { draftListeners.delete(apply) }
+        const retry = setInterval(() => {
+          if (pendingDrafts.has(props.sessionId)) apply(props.sessionId)
+        }, 1000)
+        return () => { draftListeners.delete(apply); clearInterval(retry) }
       }, [props.sessionId, props.inputActions])
       if (typeof props.sessionId !== 'string' || props.sessionId === '') return null
-      const sourceSessionId = childParents.get(props.sessionId)?.parentSessionId ?? props.sessionId
+      const openFromCurrent = async () => {
+        let sourceSessionId
+        try {
+          const value = await rpc('list')
+          const chat = (value?.chats ?? []).find(item => item?.childId === props.sessionId)
+          if (chat?.parentSessionId) {
+            childParents.set(props.sessionId, {
+              sidechatId: chat.sidechatId,
+              parentSessionId: chat.parentSessionId,
+            })
+            sourceSessionId = chat.parentSessionId
+          }
+        } catch {
+          window.alert('无法确认来源会话，请稍后重试')
+          return
+        }
+        sourceSessionId = sourceSessionId ?? childParents.get(props.sessionId)?.parentSessionId ?? props.sessionId
+        openDraft(sourceSessionId, '', 'recent')
+      }
       return h('button', {
         type: 'button', title: '新建侧边聊天', 'aria-label': '新建侧边聊天',
         style: styles.composerEntry,
-        onClick: () => openDraft(sourceSessionId, '', 'recent'),
+        onClick: () => void openFromCurrent(),
       }, '侧聊')
     }
 
@@ -607,10 +633,22 @@ window.__ModuleLoader__.load({
     function ChildToolbar({ value }) {
       const [busy, setBusy] = useState(false)
       const [status, setStatus] = useState('')
+      const [workspaceId, setWorkspaceId] = useState('')
+      const [workspaces, setWorkspaces] = useState([])
+      React.useEffect(() => {
+        let live = true
+        rpc('workspaces').then(result => {
+          if (live) setWorkspaces(Array.isArray(result?.workspaces) ? result.workspaces : [])
+        }).catch(() => {})
+        return () => { live = false }
+      }, [])
       const promote = async () => {
         setBusy(true); setStatus('保存中…')
         try {
-          const result = await rpc('promote', { sidechatId: value.sidechatId })
+          const result = await rpc('promote', {
+            sidechatId: value.sidechatId,
+            ...(workspaceId === '' ? {} : { workspaceId }),
+          })
           setStatus('已保存为独立会话：' + result.promotedSessionId)
         } catch (error) {
           setStatus('保存失败：' + (error?.message ?? error))
@@ -620,6 +658,15 @@ window.__ModuleLoader__.load({
         h('div', { style: styles.toolbar },
           h('button', { type: 'button', style: styles.toolbarButton, title: '新建侧边聊天', 'aria-label': '新建侧边聊天', onPointerDown: event => event.stopPropagation(), onClick: event => { event.stopPropagation(); openDraft(value.parentId, '', 'recent') } }, '+'),
           h('span', { style: { flex: 1, minWidth: 0, overflow: 'hidden', textOverflow: 'ellipsis', whiteSpace: 'nowrap' } }, '侧聊'),
+          workspaces.length === 0 ? null : h('select', {
+            style: styles.workspaceSelect,
+            value: workspaceId,
+            title: '保存目标 Workspace',
+            onChange: event => setWorkspaceId(event.target.value),
+          },
+            h('option', { value: '' }, '来源 Workspace'),
+            ...workspaces.map(workspace => h('option', { key: workspace.id, value: workspace.id }, workspace.name ?? workspace.id)),
+          ),
           h('button', { type: 'button', style: styles.toolbarButton, onClick: collapseRightSidebar }, '收起'),
           h('button', { type: 'button', style: styles.toolbarButton, disabled: busy, onClick: () => void promote() }, '保存到来源'),
         ),
