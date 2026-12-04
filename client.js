@@ -121,7 +121,7 @@ window.__ModuleLoader__.load({
         color: 'var(--dsw-alias-label-secondary)', fontSize: 17, lineHeight: 1,
       },
       workspaceSelect: {
-        maxWidth: 150, height: 22, flex: 'none', borderRadius: 6,
+        maxWidth: 220, height: 22, flex: 'none', borderRadius: 6,
         border: '1px solid var(--dsw-alias-border-l3)', background: 'transparent',
         color: 'var(--dsw-alias-label-secondary)', fontSize: 11,
       },
@@ -331,12 +331,9 @@ window.__ModuleLoader__.load({
     }
 
     function OpenButton(props) {
-      const buttonRef = React.useRef(null)
       React.useEffect(() => {
         const inputActions = props.inputActions
         if (inputActions === undefined || typeof inputActions?.insertQuote !== 'function') return undefined
-        const isEditable = element => element instanceof HTMLElement
-          && element.matches('textarea, input:not([type="hidden"]):not([type="file"]), [contenteditable="true"]')
         const apply = id => {
           if (id !== props.sessionId) return false
           const text = pendingDrafts.get(props.sessionId)
@@ -349,28 +346,8 @@ window.__ModuleLoader__.load({
           }
           return inserted
         }
-        const composerHasFocus = () => {
-          const button = buttonRef.current
-          if (button === null) return false
-          const active = document.activeElement
-          if (!isEditable(active)) return false
-          let node = button.parentElement
-          for (let depth = 0; node !== null && depth < 8; depth += 1, node = node.parentElement) {
-            if (node === document.body) return false
-            if (node.contains(active)) return true
-          }
-          return false
-        }
-        const notify = id => {
-          const active = document.activeElement
-          if (isEditable(active) && !composerHasFocus()) return false
-          return apply(id)
-        }
-        const retry = setInterval(() => {
-          if (pendingDrafts.has(props.sessionId) && composerHasFocus()) apply(props.sessionId)
-        }, 1000)
-        draftListeners.add(notify)
-        return () => { draftListeners.delete(notify); clearInterval(retry) }
+        draftListeners.add(apply)
+        return () => { draftListeners.delete(apply) }
       }, [props.sessionId, props.inputActions])
       if (typeof props.sessionId !== 'string' || props.sessionId === '') return null
       const openFromCurrent = async () => {
@@ -393,7 +370,6 @@ window.__ModuleLoader__.load({
         openDraft(sourceSessionId, '', 'recent')
       }
       return h('button', {
-        ref: buttonRef,
         type: 'button', title: '新建侧边聊天', 'aria-label': '新建侧边聊天',
         style: styles.composerEntry,
         onClick: () => void openFromCurrent(),
@@ -686,11 +662,12 @@ window.__ModuleLoader__.load({
           setStatus('保存失败：' + (error?.message ?? error))
         } finally { setBusy(false) }
       }
+      const availableWorkspaces = workspaces.filter(workspace => workspace.available !== false)
       return h(React.Fragment, null,
         h('div', { style: styles.toolbar },
           h('button', { type: 'button', style: styles.toolbarButton, title: '新建侧边聊天', 'aria-label': '新建侧边聊天', onPointerDown: event => event.stopPropagation(), onClick: event => { event.stopPropagation(); openDraft(value.parentId, '', 'recent') } }, '+'),
           h('span', { style: { flex: 1, minWidth: 0, overflow: 'hidden', textOverflow: 'ellipsis', whiteSpace: 'nowrap' } }, '侧聊'),
-          workspaces.length === 0 ? null : h('select', {
+          availableWorkspaces.length === 0 ? null : h('select', {
             style: styles.workspaceSelect,
             value: workspaceId,
             title: '保存目标 Workspace',
@@ -698,7 +675,10 @@ window.__ModuleLoader__.load({
             onChange: event => setWorkspaceId(event.target.value),
           },
             h('option', { value: '' }, '来源 Workspace'),
-            ...workspaces.map(workspace => h('option', { key: workspace.id, value: workspace.id }, workspace.name ?? workspace.id)),
+            ...availableWorkspaces.map(workspace => h('option', {
+              key: workspace.id,
+              value: workspace.id,
+            }, `${workspace.name ?? workspace.id} — ${workspace.path ?? '无目录'}`)),
           ),
           h('button', { type: 'button', style: styles.toolbarButton, title: '刷新 Workspace', onClick: () => void loadWorkspaces() }, '↻'),
           h('button', { type: 'button', style: styles.toolbarButton, onClick: collapseRightSidebar }, '收起'),

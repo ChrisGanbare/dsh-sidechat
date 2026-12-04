@@ -43,6 +43,7 @@ async function createHarness(chats, options = {}) {
   const agents = new Map()
   const workspace = {
     id: 'w1',
+    path: options.workspacePath ?? (options.workspaceMissing === true ? join(home, 'missing') : home),
     sessionIds: [],
     attachSession: async sessionId => {
       calls.attach += 1
@@ -341,6 +342,21 @@ test('activating without activation ID does not fall back to a later identical p
       sidechatId: 's1', sourceSessionId: 'p1', question: 'q1', title: '侧边聊天 1', mode: 'recent',
     }))
     assert.equal(h.calls.activation, 0, 'no activation ID means no prompt fallback')
+  } finally { await h.cleanup() }
+})
+
+test('invalid Workspace directory is rejected before creating a root', async () => {
+  const h = await createHarness([
+    baseChat(),
+  ], {
+    workspaceMissing: true,
+    childEvents: [{ type: 'user/message', data: { content: [{ type: 'text', text: 'q1' }] } }],
+  })
+  try {
+    await h.call('list', {})
+    await assert.rejects(h.call('promote', { sidechatId: 's1', workspaceId: 'w1' }))
+    assert.equal(h.calls.createRoot, 0)
+    assert.equal(h.calls.attach, 0)
   } finally { await h.cleanup() }
 })
 

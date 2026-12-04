@@ -27,6 +27,7 @@ These are **not** claimed and are outside the review scope:
 - **Durable delivery receipt.** DSH does not provide one. The plugin therefore reports every delivery as `unknown` and never `accepted`/`queued`.
 - **Host session query hang.** A user-triggered check for that one sidechat can remain pending; other sidechats continue on their own queues. Shutdown refuses new commits and does **not** release the lock while a query or write is still unsettled.
 - **Automatic recovery of an old record without a full prompt/question.** It is surfaced for the user; it is not adopted.
+- **Pending draft insertion is explicit.** If the main composer rejects an insertion (for example while a command block is present), the text stays pending; the plugin does not periodically retry, so it cannot steal focus from a sidechat or search box. The user must trigger the insertion again.
 
 ## Fault-injection tests
 
@@ -41,6 +42,7 @@ These are **not** claimed and are outside the review scope:
 | first delivery while source is offline returns unknown, not RPC error | offline is unknown, not failure |
 | promote does not attach to a different Workspace without evidence | no Workspace switching |
 | default save reuses the recorded original Workspace after attach failure | retry completes original attach |
+| invalid Workspace directory is rejected before creating a root | no orphan root from a stale path |
 | first user message must exactly match the prompt, including whitespace | no false adoption |
 | prompt is found after memory/system user messages | injected context does not block adoption |
 | activation message ID takes precedence over a later identical message | no spoofed adoption |
@@ -55,7 +57,7 @@ Run:
 pnpm test
 ```
 
-Expected: fourteen `PASS` lines and exit code 0. The test harness creates its own temporary DSH home; a read-only review sandbox cannot execute it, so the recorded run is the execution evidence.
+Expected: fifteen `PASS` lines and exit code 0. The test harness creates its own temporary DSH home; a read-only review sandbox cannot execute it, so the recorded run is the execution evidence.
 
 ## Review scope
 

@@ -1,6 +1,6 @@
 // dsh-sidechat Host half: single-writer index transactions, child lifecycle, backhaul, promote.
 import { createHash, randomUUID } from 'node:crypto'
-import { appendFile, mkdir, readFile, realpath, rename, unlink, writeFile } from 'node:fs/promises'
+import { appendFile, mkdir, readFile, realpath, rename, stat, unlink, writeFile } from 'node:fs/promises'
 import { connect, createServer } from 'node:net'
 import { homedir, tmpdir } from 'node:os'
 import { basename, join, resolve, sep } from 'node:path'
@@ -868,6 +868,15 @@ export function apply(ctx) {
     const events = await readEvents(chat.childId)
     if (events.length === 0) throw new Error('侧聊历史不可读')
     const workspace = await resolvePromotionWorkspace(chat, payload)
+    const rootCwd = workspace.path ?? workspace.cwd
+    if (typeof rootCwd !== 'string' || rootCwd === '') {
+      throw new Error('目标 Workspace 没有可用目录，不能创建保存 root')
+    }
+    let rootDirectory
+    try { rootDirectory = await stat(rootCwd) } catch { rootDirectory = null }
+    if (rootDirectory === null || !rootDirectory.isDirectory()) {
+      throw new Error('目标 Workspace 目录不可用：' + rootCwd)
+    }
     const last = events[events.length - 1]
     const titled = events.map(event => event?.type === 'session/title'
       ? { ...event, data: { ...event.data, title: chat.title } }
@@ -902,7 +911,7 @@ export function apply(ctx) {
         sessionId: newRootId,
         seed,
         inheritedEventCount: last.seq + 1,
-        meta: { cwd: workspace.path ?? workspace.cwd ?? chat.cwd ?? undefined, isSeeded: true },
+        meta: { cwd: rootCwd, isSeeded: true },
         ...(selection === undefined ? {} : {
           agentOptions: {
             provider: selection.provider,
@@ -1025,12 +1034,21 @@ export function apply(ctx) {
       case 'retry': return track(retry(payload))
       case 'abandon': return track(abandon(payload))
       case 'model': return ctx.agentDefaultModel.currentSelection() ?? null
-      case 'workspaces': return {
-        workspaces: ctx.workspaceRegistry.list().map(workspace => ({
-          id: workspace.id,
-          name: workspace.name ?? workspace.title ?? workspace.id,
-          path: workspace.path ?? workspace.cwd ?? null,
-        })),
+      case 'workspaces': {
+        const workspaces = await Promise.all(ctx.workspaceRegistry.list().map(async workspace => {
+          const workspacePath = workspace.path ?? workspace.cwd ?? null
+          let available = false
+          if (typeof workspacePath === 'string' && workspacePath !== '') {
+            try { available = (await stat(workspacePath)).isDirectory() } catch {}
+          }
+          return {
+            id: workspace.id,
+            name: workspace.name ?? workspace.title ?? workspace.id,
+            path: workspacePath,
+            available,
+          }
+        }))
+        return { workspaces }
       }
       case 'list': return { chats: state.chats }
       case 'health': return {
