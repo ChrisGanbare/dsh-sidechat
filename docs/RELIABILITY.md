@@ -10,7 +10,7 @@ When an external action (child creation, root creation, workspace attachment) ha
 
 ## Guarantees
 
-1. **No automatic duplicate child/root after an unknown state.** Startup reconciliation is read-only for external actions; it only adopts a child when the recorded activation message ID (`activationMessageId`, else legacy `messageId`) is present in the child transcript, or — when no message ID exists — when a user message consists of exactly one text block equal to the recorded full prompt. Memory/system messages injected before the activation prompt do not prevent adoption, but a later identical text cannot replace the activation message check. Legacy v0.1.0 records that have a `messageId` remain savable without a stored prompt. Otherwise the record stays `needsUser`.
+1. **No automatic duplicate child/root after an unknown state.** Startup reconciliation is read-only for external actions; it only adopts a child when the recorded activation message ID (`activationMessageId`, else legacy `messageId`) is present in the child transcript. If no message ID exists, it may use a user message consisting of exactly one text block equal to the recorded full prompt — **except while `phase=activating`, where no prompt fallback is allowed**. Memory/system messages injected before the activation prompt do not prevent adoption, but a later identical text cannot replace the activation message check. Legacy v0.1.0 records that have a `messageId` remain savable without a stored prompt. Otherwise the record stays `needsUser`.
 2. **No automatic Workspace creation or fallback attach.** If no Workspace proves the root, the plugin reports the situation; it does not attach to a different Workspace or create one.
 3. **Drafts are never deleted automatically.** Creating a child marks the draft as created; the user chooses “打开侧聊” or “关闭草稿”. On open failure the draft remains.
 4. **Delivery never claims durable success.** Because DSH exposes no durable receipt for a follow-up, every delivery returns `unknown` (including duplicates). The UI says the status is unknown; it does not claim “sent”.
@@ -25,7 +25,7 @@ These are **not** claimed and are outside the review scope:
 - **Operating-system or host-query hang.** If `mkdir`, `rename`, or a host query blocks indefinitely, the old Host keeps the index lock. A replacement Host may time out waiting for the lock; service availability is sacrificed to prevent a stale writer from overwriting the new index or creating a second child/root. This is the accepted trade-off of the A-practical contract.
 - **A `rename` already issued before closing.** Windows cannot cancel an in-flight rename from JavaScript. If it commits before the process releases the lock, it contains the last committed snapshot; it cannot introduce a second root or child by itself.
 - **Durable delivery receipt.** DSH does not provide one. The plugin therefore reports every delivery as `unknown` and never `accepted`/`queued`.
-- **Host session query hang.** A user-triggered check for that one sidechat can remain pending; other sidechats continue on their own queues, and shutdown refuses new commits and releases after bounded waits.
+- **Host session query hang.** A user-triggered check for that one sidechat can remain pending; other sidechats continue on their own queues. Shutdown refuses new commits and does **not** release the lock while a query or write is still unsettled.
 - **Automatic recovery of an old record without a full prompt/question.** It is surfaced for the user; it is not adopted.
 
 ## Fault-injection tests

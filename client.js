@@ -251,7 +251,13 @@ window.__ModuleLoader__.load({
         mode: mode ?? 'recent', title, question: '',
       })
       persistDrafts()
-      currentCtx.sidebarRight.openResource(draftAddress(sidechatId), { kind: 'sidechat' })
+      const sidebar = currentCtx.sidebarRight
+      const address = draftAddress(sidechatId)
+      if (typeof sidebar.openResourceIn === 'function') {
+        sidebar.openResourceIn(sourceSessionId, address, { kind: 'sidechat' })
+      } else {
+        sidebar.openResource(address, { kind: 'sidechat' })
+      }
       return sidechatId
     }
 
@@ -325,6 +331,7 @@ window.__ModuleLoader__.load({
     }
 
     function OpenButton(props) {
+      const buttonRef = React.useRef(null)
       React.useEffect(() => {
         const inputActions = props.inputActions
         if (inputActions === undefined || typeof inputActions?.insertQuote !== 'function') return undefined
@@ -340,11 +347,22 @@ window.__ModuleLoader__.load({
           }
           return inserted
         }
+        const composerHasFocus = () => {
+          const button = buttonRef.current
+          if (button === null) return false
+          let node = button.parentElement
+          for (let depth = 0; node !== null && depth < 8; depth += 1, node = node.parentElement) {
+            if (node === document.body) return false
+            const editable = node.querySelector('textarea, input, [contenteditable="true"]')
+            if (editable !== null) return node.contains(document.activeElement)
+          }
+          return false
+        }
+        const retry = setInterval(() => {
+          if (pendingDrafts.has(props.sessionId) && composerHasFocus()) apply(props.sessionId)
+        }, 1000)
         apply(props.sessionId)
         draftListeners.add(apply)
-        const retry = setInterval(() => {
-          if (pendingDrafts.has(props.sessionId)) apply(props.sessionId)
-        }, 1000)
         return () => { draftListeners.delete(apply); clearInterval(retry) }
       }, [props.sessionId, props.inputActions])
       if (typeof props.sessionId !== 'string' || props.sessionId === '') return null
@@ -368,6 +386,7 @@ window.__ModuleLoader__.load({
         openDraft(sourceSessionId, '', 'recent')
       }
       return h('button', {
+        ref: buttonRef,
         type: 'button', title: '新建侧边聊天', 'aria-label': '新建侧边聊天',
         style: styles.composerEntry,
         onClick: () => void openFromCurrent(),
@@ -635,6 +654,12 @@ window.__ModuleLoader__.load({
       const [status, setStatus] = useState('')
       const [workspaceId, setWorkspaceId] = useState('')
       const [workspaces, setWorkspaces] = useState([])
+      const loadWorkspaces = async () => {
+        try {
+          const result = await rpc('workspaces')
+          setWorkspaces(Array.isArray(result?.workspaces) ? result.workspaces : [])
+        } catch {}
+      }
       React.useEffect(() => {
         let live = true
         rpc('workspaces').then(result => {
@@ -662,11 +687,13 @@ window.__ModuleLoader__.load({
             style: styles.workspaceSelect,
             value: workspaceId,
             title: '保存目标 Workspace',
+            onFocus: () => void loadWorkspaces(),
             onChange: event => setWorkspaceId(event.target.value),
           },
             h('option', { value: '' }, '来源 Workspace'),
             ...workspaces.map(workspace => h('option', { key: workspace.id, value: workspace.id }, workspace.name ?? workspace.id)),
           ),
+          h('button', { type: 'button', style: styles.toolbarButton, title: '刷新 Workspace', onClick: () => void loadWorkspaces() }, '↻'),
           h('button', { type: 'button', style: styles.toolbarButton, onClick: collapseRightSidebar }, '收起'),
           h('button', { type: 'button', style: styles.toolbarButton, disabled: busy, onClick: () => void promote() }, '保存到来源'),
         ),

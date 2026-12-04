@@ -45,19 +45,24 @@ git+https://github.com/ChrisGanbare/dsh-sidechat.git#<40-char-commit-sha>
 https://raw.githubusercontent.com/ChrisGanbare/dsh-sidechat/main/market/index.json
 ```
 
-该索引条目固定使用初始代码提交：
+该索引条目对应当前 `0.1.1` 候选提交；发布后以 `v0.1.1` tag 指向的 commit 为准：
 
 ```text
-git+https://github.com/ChrisGanbare/dsh-sidechat.git#c3638fc3accd21afbc36e164f8856f9a2c8e6571
+git+https://github.com/ChrisGanbare/dsh-sidechat.git#v0.1.1
 ```
 
+安装 GitHub 源码时也可直接使用 tag（发布后可用）：
+
+```powershell
+dsh plugin --profile desktop add git+https://github.com/ChrisGanbare/dsh-sidechat.git#v0.1.1
+```
 
 ## 提交方式
 
-1. 合并 `release/v0.1.0` PR 到 `main`。
-2. 在合并后的 `main` 上打 tag `v0.1.0`。
-3. 取 `git rev-parse HEAD` 的完整 SHA。
-4. 若目标市场接受 PR：向该市场的 format 1 index 仓库提交条目，install 用第 3 步 SHA。
+1. 合并 `fix/blockers` 到 `main`。
+2. 在合并后的 `main` 上打 tag `v0.1.1`。
+3. 取 `git rev-parse v0.1.1^{commit}` 的完整 SHA，更新 `market/index.json` 的 `source.commit`。
+4. 若目标市场接受 PR：向该市场的 format 1 index 仓库提交条目，install 用第 3 步 SHA 或 `v0.1.1` tag。
 5. 若目标市场自动抓取：确认仓库公开且带 `dsh-plugin` topic，等待索引刷新。
 
 本仓库尚未绑定具体第三方市场 index；目标市场由用户选择。

@@ -899,7 +899,7 @@ export function apply(ctx) {
         sessionId: newRootId,
         seed,
         inheritedEventCount: last.seq + 1,
-        meta: { cwd: chat.cwd ?? undefined, isSeeded: true },
+        meta: { cwd: workspace.cwd ?? chat.cwd ?? undefined, isSeeded: true },
         ...(selection === undefined ? {} : {
           agentOptions: {
             provider: selection.provider,
