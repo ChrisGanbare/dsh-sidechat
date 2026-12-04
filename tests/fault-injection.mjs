@@ -273,6 +273,44 @@ test('prompt is found after memory/system user messages', async () => {
   } finally { await h.cleanup() }
 })
 
+test('activation message ID takes precedence over a later identical message', async () => {
+  const h = await createHarness([
+    baseChat({ status: 'creating', phase: 'activating', messageId: 'm1' }),
+  ], {
+    childEvents: [
+      { type: 'user/message', data: { id: 'other', content: [{ type: 'text', text: 'q1' }] } },
+    ],
+  })
+  try {
+    await h.call('list', {})
+    await assert.rejects(h.call('create', {
+      sidechatId: 's1', sourceSessionId: 'p1', question: 'q1', title: '侧边聊天 1', mode: 'recent',
+    }))
+    assert.equal(h.calls.activation, 0, 'message ID mismatch must not adopt')
+  } finally { await h.cleanup() }
+})
+
+test('legacy child without prompt can be saved by activation message ID', async () => {
+  const h = await createHarness([
+    baseChat({
+      status: 'child',
+      question: undefined,
+      prompt: undefined,
+      messageId: 'm1',
+    }),
+  ], {
+    childEvents: [
+      { type: 'user/message', data: { id: 'm1', content: [{ type: 'text', text: 'legacy prompt' }] } },
+    ],
+  })
+  try {
+    await h.call('list', {})
+    const result = await h.call('promote', { sidechatId: 's1', workspaceId: 'w1' })
+    assert.equal(typeof result.promotedSessionId, 'string')
+    assert.equal(h.calls.createRoot, 1)
+  } finally { await h.cleanup() }
+})
+
 test('invalid records do not block list', async () => {
   const h = await createHarness([null, baseChat()])
   try {

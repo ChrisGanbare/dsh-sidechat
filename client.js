@@ -340,10 +340,11 @@ window.__ModuleLoader__.load({
         return () => { draftListeners.delete(apply) }
       }, [props.sessionId, props.inputActions])
       if (typeof props.sessionId !== 'string' || props.sessionId === '') return null
+      const sourceSessionId = childParents.get(props.sessionId)?.parentSessionId ?? props.sessionId
       return h('button', {
         type: 'button', title: '新建侧边聊天', 'aria-label': '新建侧边聊天',
         style: styles.composerEntry,
-        onClick: () => openDraft(props.sessionId, '', 'recent'),
+        onClick: () => openDraft(sourceSessionId, '', 'recent'),
       }, '侧聊')
     }
 
@@ -784,6 +785,9 @@ window.__ModuleLoader__.load({
       void rpc('list').then(value => {
         for (const chat of value?.chats ?? []) {
           if (chat?.childId && typeof chat.title === 'string') childTitles.set(chat.childId, chat.title)
+          if (chat?.childId && chat?.parentSessionId) {
+            childParents.set(chat.childId, { sidechatId: chat.sidechatId, parentSessionId: chat.parentSessionId })
+          }
         }
         persistChildTitles()
       }).catch(() => {})

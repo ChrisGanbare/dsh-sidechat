@@ -306,9 +306,22 @@ export function apply(ctx) {
   }
 
   const firstQuestionPresent = async chat => {
-    if (typeof chat.prompt !== 'string' || chat.prompt.trim() === '') return false
     try {
       const events = await readEvents(chat.childId)
+      const activationId = typeof chat.activationMessageId === 'string'
+        ? chat.activationMessageId
+        : (typeof chat.messageId === 'string' ? chat.messageId : undefined)
+      if (activationId !== undefined) {
+        const activation = events.find(event => event?.type === 'user/message' && event.data?.id === activationId)
+        if (activation === undefined) return false
+        const content = activation.data?.content
+        if (!Array.isArray(content) || content.length !== 1 || content[0]?.type !== 'text') return false
+        const text = content[0].text
+        if (typeof text !== 'string' || text.trim() === '') return false
+        if (typeof chat.prompt === 'string' && chat.prompt.trim() !== '') return text === chat.prompt
+        return true
+      }
+      if (typeof chat.prompt !== 'string' || chat.prompt.trim() === '') return false
       return events.some(event => {
         if (event?.type !== 'user/message') return false
         const content = event.data?.content
@@ -678,11 +691,20 @@ export function apply(ctx) {
       await commit(draft => {
         const chat = findIn(draft, sidechatId)
         if (chat === undefined) throw new Error('侧聊记录已不存在')
+        chat.activationMessageId = activation.messageId
+      })
+    } catch (error) {
+      await setError(sidechatId, '激活消息 ID 写入失败，请重试恢复：' + (error?.message ?? error))
+      throw new Error('激活消息 ID 写入失败，请重试恢复')
+    }
+    try {
+      await commit(draft => {
+        const chat = findIn(draft, sidechatId)
+        if (chat === undefined) throw new Error('侧聊记录已不存在')
         chat.status = 'child'
         chat.messageId = activation.messageId
         delete chat.phase
         delete chat.error
-        delete chat.needsUser
         delete chat.needsUser
       })
     } catch (error) {
