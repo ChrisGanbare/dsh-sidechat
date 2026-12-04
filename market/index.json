@@ -37,7 +37,7 @@
           "source": {
             "type": "git",
             "url": "https://github.com/ChrisGanbare/dsh-sidechat.git",
-            "commit": "42d92d704b378848aa092d2042b30fb7e8ed3f72"
+            "commit": "4e709d890786b382987c86044f4403df31a9612b"
           },
           "engines": {
             "dsh": "0.2.2-rc.5"
