@@ -10,6 +10,7 @@ window.__ModuleLoader__.load({
     const drafts = new Map()
     const childParents = new Map()
     const childTitles = new Map()
+    const skipCloseConfirm = new Set()
     const pendingDrafts = new Map()
     const draftListeners = new Set()
     const DRAFTS_KEY = 'dsh-sidechat:drafts:' + window.location.origin
@@ -491,6 +492,7 @@ window.__ModuleLoader__.load({
           }
           drafts.delete(draft.sidechatId)
           persistDrafts()
+          skipCloseConfirm.add(draft.sidechatId)
           try { onClose?.() } catch {}
         } catch (failure) {
           setError(String(failure?.message ?? failure))
@@ -499,8 +501,6 @@ window.__ModuleLoader__.load({
         }
       }
       const closeCreated = () => {
-        drafts.delete(draft.sidechatId)
-        persistDrafts()
         try { onClose?.() } catch {}
       }
       const openCreated = () => {
@@ -640,13 +640,9 @@ window.__ModuleLoader__.load({
       const [status, setStatus] = useState('')
       const [workspaceId, setWorkspaceId] = useState('')
       const [workspaces, setWorkspaces] = useState([])
-      const applyWorkspaceList = list => {
-        setWorkspaces(list)
-        setWorkspaceId(current => current === ''
-          || list.some(workspace => workspace.id === current && workspace.available !== false)
-          ? current
-          : '')
-      }
+      const [workspaceInvalid, setWorkspaceInvalid] = useState(false)
+      const [saved, setSaved] = useState(false)
+      const applyWorkspaceList = list => { setWorkspaces(list) }
       const loadWorkspaces = async () => {
         try {
           const result = await rpc('workspaces')
@@ -660,7 +656,15 @@ window.__ModuleLoader__.load({
         }).catch(() => {})
         return () => { live = false }
       }, [])
+      React.useEffect(() => {
+        if (workspaceId === '') { setWorkspaceInvalid(false); return }
+        const valid = workspaces.some(workspace => workspace.id === workspaceId && workspace.available !== false)
+        setWorkspaceInvalid(!valid)
+        if (!valid) setStatus('所选 Workspace 已不可用，请重新选择')
+      }, [workspaces, workspaceId])
       const promote = async () => {
+        if (saved) { setStatus('该侧聊已保存为独立会话，不能再次保存到其他 Workspace'); return }
+        if (workspaceInvalid) { setStatus('所选 Workspace 已不可用，请重新选择'); return }
         setBusy(true); setStatus('保存中…')
         try {
           if (workspaceId !== '') {
@@ -668,6 +672,7 @@ window.__ModuleLoader__.load({
             const list = Array.isArray(latest?.workspaces) ? latest.workspaces : []
             applyWorkspaceList(list)
             if (!list.some(workspace => workspace.id === workspaceId && workspace.available !== false)) {
+              setWorkspaceInvalid(true)
               setStatus('所选 Workspace 已不可用，请重新选择')
               return
             }
@@ -676,6 +681,7 @@ window.__ModuleLoader__.load({
             sidechatId: value.sidechatId,
             ...(workspaceId === '' ? {} : { workspaceId }),
           })
+          setSaved(true)
           setStatus('已保存为独立会话：' + result.promotedSessionId)
         } catch (error) {
           setStatus('保存失败：' + (error?.message ?? error))
@@ -686,14 +692,16 @@ window.__ModuleLoader__.load({
         h('div', { style: styles.toolbar },
           h('button', { type: 'button', style: styles.toolbarButton, title: '新建侧边聊天', 'aria-label': '新建侧边聊天', onPointerDown: event => event.stopPropagation(), onClick: event => { event.stopPropagation(); openDraft(value.parentId, '', 'recent') } }, '+'),
           h('span', { style: { flex: 1, minWidth: 0, overflow: 'hidden', textOverflow: 'ellipsis', whiteSpace: 'nowrap' } }, '侧聊'),
-          availableWorkspaces.length === 0 ? null : h('select', {
+          availableWorkspaces.length === 0 && !workspaceInvalid ? null : h('select', {
             style: styles.workspaceSelect,
             value: workspaceId,
             title: '保存目标 Workspace',
+            disabled: saved,
             onFocus: () => void loadWorkspaces(),
-            onChange: event => setWorkspaceId(event.target.value),
+            onChange: event => { setWorkspaceId(event.target.value); setWorkspaceInvalid(false); setStatus('') },
           },
             h('option', { value: '' }, '来源 Workspace'),
+            workspaceInvalid && workspaceId !== '' ? h('option', { value: workspaceId, disabled: true }, '已失效的 Workspace（请重新选择）') : null,
             ...availableWorkspaces.map(workspace => h('option', {
               key: workspace.id,
               value: workspace.id,
@@ -701,7 +709,7 @@ window.__ModuleLoader__.load({
           ),
           h('button', { type: 'button', style: styles.toolbarButton, title: '刷新 Workspace', onClick: () => void loadWorkspaces() }, '↻'),
           h('button', { type: 'button', style: styles.toolbarButton, onClick: collapseRightSidebar }, '收起'),
-          h('button', { type: 'button', style: styles.toolbarButton, disabled: busy, onClick: () => void promote() }, '保存到来源'),
+          h('button', { type: 'button', style: styles.toolbarButton, disabled: busy || saved || workspaceInvalid, onClick: () => void promote() }, '保存到来源'),
         ),
         status === '' ? null : h('div', { style: styles.statusLine, role: 'status' }, status),
       )
@@ -814,6 +822,20 @@ window.__ModuleLoader__.load({
           return childTitles.get(parsed.childId) ?? '侧边聊天'
         },
       }), 'sidechat: tab type')
+
+      ctx.effect(() => ctx.sidebarRight.registerCloseHandler('sidechat', (_sessionId, tab) => {
+        const parsed = parseAddress(tab.contentId)
+        if (parsed === undefined) return
+        if (skipCloseConfirm.delete(parsed.sidechatId)) return
+        if (typeof window === 'undefined' || typeof window.confirm !== 'function') return
+        const draft = parsed.kind === 'draft' ? drafts.get(parsed.sidechatId) : undefined
+        const message = parsed.kind === 'child'
+          ? '关闭侧聊标签页？\n\nchild 会话会保留，不会被删除。'
+          : (draft?.createdChild !== undefined
+            ? '关闭侧聊标签页？\n\nchild 会话和本地草稿会保留，不会被删除。'
+            : '关闭草稿标签页？\n\n草稿只会关闭界面，不会被发送或删除。')
+        if (!window.confirm(message)) throw new Error('用户取消关闭侧聊标签页')
+      }), 'sidechat: close confirmation')
 
       ctx.effect(() => ctx.slots.inject('sidebar.right.pane.tab', () => ctx.slots.register({
         name: 'sidebar.right.pane.tab',
