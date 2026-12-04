@@ -8,7 +8,7 @@
 
 ## 发布版本
 
-- 版本：`0.1.2`
+- 版本：`0.1.3`
 - DSH：`0.2.2-rc.5`
 - 平台：Windows Desktop
 - 安装 target：
@@ -45,24 +45,24 @@ git+https://github.com/ChrisGanbare/dsh-sidechat.git#<40-char-commit-sha>
 https://raw.githubusercontent.com/ChrisGanbare/dsh-sidechat/main/market/index.json
 ```
 
-该索引条目对应当前 `0.1.2` 候选提交；发布后以 `v0.1.2` tag 指向的 commit 为准：
+该索引条目对应当前 `0.1.3` 候选提交；发布后以 `v0.1.3` tag 指向的 commit 为准：
 
 ```text
-git+https://github.com/ChrisGanbare/dsh-sidechat.git#v0.1.2
+git+https://github.com/ChrisGanbare/dsh-sidechat.git#v0.1.3
 ```
 
 安装 GitHub 源码时也可直接使用 tag（发布后可用）：
 
 ```powershell
-dsh plugin --profile desktop add git+https://github.com/ChrisGanbare/dsh-sidechat.git#v0.1.2
+dsh plugin --profile desktop add git+https://github.com/ChrisGanbare/dsh-sidechat.git#v0.1.3
 ```
 
 ## 提交方式
 
 1. 合并 `fix/blockers` 到 `main`。
-2. 在合并后的 `main` 上，对**代码提交**（包含 `package.json` 0.1.2、Host/Client、测试与文档）打 tag `v0.1.2`。
-3. 取 `git rev-parse "v0.1.2^{commit}"` 的完整 40 位小写 SHA；它必须是**代码提交**（例如 v0.1.1 解析为 `45364385045565b391b48dd535ef2dbaa6c33ae6`），不是标签对象 SHA，也不是更新 `market/index.json` 的元数据提交。
-4. 若目标市场接受 PR：向该市场的 format 1 index 仓库提交条目；`source.commit` 必须是第 3 步解析后的代码提交 SHA（DSH format 1 不接受 tag、标签对象或元数据提交作为 `source.commit`）。Git 源码安装仍可使用 `#v0.1.2` tag。
+2. 在合并后的 `main` 上，对**代码提交**（包含 `package.json` 0.1.3、Host/Client、测试与文档）打 tag `v0.1.3`。
+3. 取 `git rev-parse "v0.1.3^{commit}"` 的完整 40 位小写 SHA；它必须是**代码提交**（例如 v0.1.2 解析为 `50a328b7f83a2b7ae0617f62d252796953c75995`），不是标签对象 SHA，也不是更新 `market/index.json` 的元数据提交。
+4. 若目标市场接受 PR：向该市场的 format 1 index 仓库提交条目；`source.commit` 必须是第 3 步解析后的代码提交 SHA（DSH format 1 不接受 tag、标签对象或元数据提交作为 `source.commit`）。Git 源码安装仍可使用 `#v0.1.3` tag。
 5. 若目标市场自动抓取：确认仓库公开且带 `dsh-plugin` topic，等待索引刷新。
 
 本仓库尚未绑定具体第三方市场 index；目标市场由用户选择。

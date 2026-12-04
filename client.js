@@ -272,10 +272,16 @@ window.__ModuleLoader__.load({
       }
     }
 
+    function mergePendingText(existing, text) {
+      if (existing === undefined || existing === '') return text
+      const parts = existing.split('\n\n')
+      if (!parts.includes(text)) parts.push(text)
+      return parts.join('\n\n')
+    }
+
     function insertDraft(parentSessionId, text) {
       if (text === '') return false
-      const existing = pendingDrafts.get(parentSessionId)
-      const next = existing === undefined || existing === text ? text : existing + '\n\n' + text
+      const next = mergePendingText(pendingDrafts.get(parentSessionId), text)
       pendingDrafts.set(parentSessionId, next)
       persistPending()
       let delivered = false
@@ -298,7 +304,21 @@ window.__ModuleLoader__.load({
       if (text === null || text.trim() === '') return null
       const child = childParents.get(props.sessionId)
       const quote = () => {
-        if (props.inputActions.insertQuote(text)) { props.clearSelection(); props.dismiss() }
+        const pending = pendingDrafts.get(props.sessionId)
+        const combined = mergePendingText(pending, text)
+        let inserted = false
+        try { inserted = props.inputActions.insertQuote(combined) !== false } catch { inserted = false }
+        if (inserted) {
+          if (pending !== undefined) {
+            pendingDrafts.delete(props.sessionId)
+            persistPending()
+          }
+          props.clearSelection(); props.dismiss()
+        } else {
+          pendingDrafts.set(props.sessionId, combined)
+          persistPending()
+          window.alert('已暂存到草稿队列；请再次点击「添加到对话」触发插入（不会自动插入）')
+        }
       }
       if (child !== undefined) {
         return h('div', { style: styles.menu, role: 'menu', 'aria-label': '侧边聊天动作' },
@@ -642,17 +662,23 @@ window.__ModuleLoader__.load({
       const [workspaces, setWorkspaces] = useState([])
       const [workspaceInvalid, setWorkspaceInvalid] = useState(false)
       const [saved, setSaved] = useState(false)
-      const applyWorkspaceList = list => { setWorkspaces(list) }
+      const loadSeq = React.useRef(0)
+      const applyWorkspaceList = (list, seq) => {
+        if (seq !== undefined && seq !== loadSeq.current) return
+        setWorkspaces(list)
+      }
       const loadWorkspaces = async () => {
+        const seq = ++loadSeq.current
         try {
           const result = await rpc('workspaces')
-          applyWorkspaceList(Array.isArray(result?.workspaces) ? result.workspaces : [])
+          applyWorkspaceList(Array.isArray(result?.workspaces) ? result.workspaces : [], seq)
         } catch {}
       }
       React.useEffect(() => {
         let live = true
+        const seq = ++loadSeq.current
         rpc('workspaces').then(result => {
-          if (live) applyWorkspaceList(Array.isArray(result?.workspaces) ? result.workspaces : [])
+          if (live) applyWorkspaceList(Array.isArray(result?.workspaces) ? result.workspaces : [], seq)
         }).catch(() => {})
         return () => { live = false }
       }, [])
@@ -664,14 +690,17 @@ window.__ModuleLoader__.load({
       }, [workspaces, workspaceId])
       const promote = async () => {
         if (saved) { setStatus('该侧聊已保存为独立会话，不能再次保存到其他 Workspace'); return }
+        if (busy) return
         if (workspaceInvalid) { setStatus('所选 Workspace 已不可用，请重新选择'); return }
+        const targetWorkspaceId = workspaceId
         setBusy(true); setStatus('保存中…')
         try {
-          if (workspaceId !== '') {
+          if (targetWorkspaceId !== '') {
+            const seq = ++loadSeq.current
             const latest = await rpc('workspaces')
             const list = Array.isArray(latest?.workspaces) ? latest.workspaces : []
-            applyWorkspaceList(list)
-            if (!list.some(workspace => workspace.id === workspaceId && workspace.available !== false)) {
+            applyWorkspaceList(list, seq)
+            if (!list.some(workspace => workspace.id === targetWorkspaceId && workspace.available !== false)) {
               setWorkspaceInvalid(true)
               setStatus('所选 Workspace 已不可用，请重新选择')
               return
@@ -679,9 +708,11 @@ window.__ModuleLoader__.load({
           }
           const result = await rpc('promote', {
             sidechatId: value.sidechatId,
-            ...(workspaceId === '' ? {} : { workspaceId }),
+            ...(targetWorkspaceId === '' ? {} : { workspaceId: targetWorkspaceId }),
           })
           setSaved(true)
+          if (typeof result.workspaceId === 'string') setWorkspaceId(result.workspaceId)
+          else setWorkspaceId('')
           setStatus('已保存为独立会话：' + result.promotedSessionId)
         } catch (error) {
           setStatus('保存失败：' + (error?.message ?? error))
@@ -696,7 +727,7 @@ window.__ModuleLoader__.load({
             style: styles.workspaceSelect,
             value: workspaceId,
             title: '保存目标 Workspace',
-            disabled: saved,
+            disabled: saved || busy,
             onFocus: () => void loadWorkspaces(),
             onChange: event => { setWorkspaceId(event.target.value); setWorkspaceInvalid(false); setStatus('') },
           },
@@ -707,7 +738,7 @@ window.__ModuleLoader__.load({
               value: workspace.id,
             }, `${workspace.name ?? workspace.id} — ${workspace.path ?? '无目录'}`)),
           ),
-          h('button', { type: 'button', style: styles.toolbarButton, title: '刷新 Workspace', onClick: () => void loadWorkspaces() }, '↻'),
+          h('button', { type: 'button', style: styles.toolbarButton, title: '刷新 Workspace', disabled: busy || saved, onClick: () => void loadWorkspaces() }, '↻'),
           h('button', { type: 'button', style: styles.toolbarButton, onClick: collapseRightSidebar }, '收起'),
           h('button', { type: 'button', style: styles.toolbarButton, disabled: busy || saved || workspaceInvalid, onClick: () => void promote() }, '保存到来源'),
         ),
