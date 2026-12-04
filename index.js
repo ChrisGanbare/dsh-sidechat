@@ -309,12 +309,12 @@ export function apply(ctx) {
     if (typeof chat.prompt !== 'string' || chat.prompt.trim() === '') return false
     try {
       const events = await readEvents(chat.childId)
-      const firstUser = events.find(event => event?.type === 'user/message')
-      if (firstUser === undefined) return false
-      const content = firstUser.data?.content
-      if (!Array.isArray(content) || content.length !== 1) return false
-      const block = content[0]
-      return block?.type === 'text' && typeof block.text === 'string' && block.text === chat.prompt
+      return events.some(event => {
+        if (event?.type !== 'user/message') return false
+        const content = event.data?.content
+        return Array.isArray(content) && content.length === 1
+          && content[0]?.type === 'text' && content[0].text === chat.prompt
+      })
     } catch {
       return false
     }

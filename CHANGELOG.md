@@ -5,7 +5,7 @@
 A-实践版可靠性修复（codex 定向复核 PASS）：
 
 - 单写者事务索引：create/promote/retry/abandon 统一提交，reserved/started 分离；未知状态不自动创建第二个 child/root。
-- 启动对账只读证据；首问必须精确匹配第一条完整 prompt；不自动换 Workspace、不自动建 Workspace。
+- 启动对账只读证据；首问必须精确匹配完整 prompt（允许其前有记忆/系统注入消息）；不自动换 Workspace、不自动建 Workspace。
 - 草稿创建 child 后不自动删除；提供“打开侧聊/关闭草稿”；失败提供“重试恢复/放弃并新建”。
 - 回传只返回 `unknown`；重复操作 ID 不重复入队；来源会话离线也返回 unknown 而不是 RPC 错误。
 - 索引锁按 `realpath` 规范化；关闭后拒绝新提交，悬挂写/查询时保持锁，不把旧写者放给新 Host。

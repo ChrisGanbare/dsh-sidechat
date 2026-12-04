@@ -10,7 +10,7 @@ When an external action (child creation, root creation, workspace attachment) ha
 
 ## Guarantees
 
-1. **No automatic duplicate child/root after an unknown state.** Startup reconciliation is read-only for external actions; it only adopts a child when the first user message exactly matches the recorded full prompt, and only confirms a root when `sessionQuery` proves the root exists. Otherwise the record stays `needsUser`.
+1. **No automatic duplicate child/root after an unknown state.** Startup reconciliation is read-only for external actions; it only adopts a child when a user message consists of exactly one text block equal to the recorded full prompt, and only confirms a root when `sessionQuery` proves the root exists. Memory/system messages injected before the activation prompt do not prevent adoption, but they cannot substitute for it. Otherwise the record stays `needsUser`.
 2. **No automatic Workspace creation or fallback attach.** If no Workspace proves the root, the plugin reports the situation; it does not attach to a different Workspace or create one.
 3. **Drafts are never deleted automatically.** Creating a child marks the draft as created; the user chooses “打开侧聊” or “关闭草稿”. On open failure the draft remains.
 4. **Delivery never claims durable success.** Because DSH exposes no durable receipt for a follow-up, every delivery returns `unknown` (including duplicates). The UI says the status is unknown; it does not claim “sent”.
@@ -41,6 +41,7 @@ These are **not** claimed and are outside the review scope:
 | first delivery while source is offline returns unknown, not RPC error | offline is unknown, not failure |
 | promote does not attach to a different Workspace without explicit choice | no Workspace switching |
 | first user message must exactly match the prompt, including whitespace | no false adoption |
+| prompt is found after memory/system user messages | injected context does not block adoption |
 | invalid records do not block list | single bad record isolation |
 | a hanging startup read does not block list | list/health isolation |
 
@@ -50,7 +51,7 @@ Run:
 pnpm test
 ```
 
-Expected: nine `PASS` lines and exit code 0. The test harness creates its own temporary DSH home; a read-only review sandbox cannot execute it, so the recorded run is the execution evidence.
+Expected: ten `PASS` lines and exit code 0. The test harness creates its own temporary DSH home; a read-only review sandbox cannot execute it, so the recorded run is the execution evidence.
 
 ## Review scope
 

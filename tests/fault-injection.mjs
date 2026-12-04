@@ -254,6 +254,25 @@ test('first delivery while source is offline returns unknown, not RPC error', as
   } finally { await h.cleanup() }
 })
 
+test('prompt is found after memory/system user messages', async () => {
+  const h = await createHarness([
+    baseChat({ status: 'creating', phase: 'activating' }),
+  ], {
+    childEvents: [
+      { type: 'user/message', data: { content: [{ type: 'text', text: 'memory injection' }] } },
+      { type: 'user/message', data: { content: [{ type: 'text', text: 'q1' }] } },
+    ],
+  })
+  try {
+    await h.call('list', {})
+    const created = await h.call('create', {
+      sidechatId: 's1', sourceSessionId: 'p1', question: 'q1', title: '侧边聊天 1', mode: 'recent',
+    })
+    assert.equal(created.childId, 'c1')
+    assert.equal(h.calls.activation, 0, 'adoption must not create a second child')
+  } finally { await h.cleanup() }
+})
+
 test('invalid records do not block list', async () => {
   const h = await createHarness([null, baseChat()])
   try {
