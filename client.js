@@ -350,11 +350,13 @@ window.__ModuleLoader__.load({
         const composerHasFocus = () => {
           const button = buttonRef.current
           if (button === null) return false
+          const active = document.activeElement
+          if (!(active instanceof HTMLElement)) return false
+          if (!active.matches('textarea, input:not([type="hidden"]), [contenteditable="true"]')) return false
           let node = button.parentElement
           for (let depth = 0; node !== null && depth < 8; depth += 1, node = node.parentElement) {
             if (node === document.body) return false
-            const editable = node.querySelector('textarea, input, [contenteditable="true"]')
-            if (editable !== null) return node.contains(document.activeElement)
+            if (node.contains(active)) return true
           }
           return false
         }

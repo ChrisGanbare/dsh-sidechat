@@ -899,7 +899,7 @@ export function apply(ctx) {
         sessionId: newRootId,
         seed,
         inheritedEventCount: last.seq + 1,
-        meta: { cwd: workspace.cwd ?? chat.cwd ?? undefined, isSeeded: true },
+        meta: { cwd: workspace.path ?? workspace.cwd ?? chat.cwd ?? undefined, isSeeded: true },
         ...(selection === undefined ? {} : {
           agentOptions: {
             provider: selection.provider,
@@ -1026,7 +1026,7 @@ export function apply(ctx) {
         workspaces: ctx.workspaceRegistry.list().map(workspace => ({
           id: workspace.id,
           name: workspace.name ?? workspace.title ?? workspace.id,
-          cwd: workspace.cwd ?? null,
+          path: workspace.path ?? workspace.cwd ?? null,
         })),
       }
       case 'list': return { chats: state.chats }
