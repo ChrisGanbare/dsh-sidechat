@@ -27,6 +27,7 @@ These are **not** claimed and are outside the review scope:
 - **Durable delivery receipt.** DSH does not provide one. The plugin therefore reports every delivery as `unknown` and never `accepted`/`queued`.
 - **Host session query hang.** A user-triggered check for that one sidechat can remain pending; other sidechats continue on their own queues. Shutdown refuses new commits and does **not** release the lock while a query or write is still unsettled.
 - **Automatic recovery of an old record without a full prompt/question.** It is surfaced for the user; it is not adopted.
+- **Workspace directory race.** The Host validates `stat(path)` immediately before creating a root, but the directory can disappear between that check and DSH persisting the root. DSH may then create a root that cannot be attached; the plugin does not make a second root. The user must choose a Workspace whose path matches the root `cwd`, or create a new sidechat.
 - **Pending draft insertion is explicit.** If the main composer rejects an insertion (for example while a command block is present), the text stays pending; the plugin does not periodically retry, so it cannot steal focus from a sidechat or search box. The user must trigger the insertion again.
 
 ## Fault-injection tests

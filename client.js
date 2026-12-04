@@ -274,7 +274,8 @@ window.__ModuleLoader__.load({
     function insertDraft(parentSessionId, text) {
       if (text === '') return false
       const existing = pendingDrafts.get(parentSessionId)
-      pendingDrafts.set(parentSessionId, existing === undefined ? text : existing + '\n\n' + text)
+      const next = existing === undefined || existing === text ? text : existing + '\n\n' + text
+      pendingDrafts.set(parentSessionId, next)
       persistPending()
       let delivered = false
       for (const listener of [...draftListeners]) {
@@ -305,7 +306,9 @@ window.__ModuleLoader__.load({
           menuButton('插入主会话草稿', () => {
             props.clearSelection(); props.dismiss()
             const inserted = insertDraft(child.parentSessionId, text)
-            window.alert(inserted ? '已插入主会话草稿（未发送）' : '已放入主会话草稿队列；切到主会话后自动应用')
+            window.alert(inserted
+              ? '已插入主会话草稿（未发送）'
+              : '已暂存到主会话草稿队列；请切到主会话后再次执行「插入主会话草稿」触发插入（不会自动插入）')
           }),
           h('span', { style: styles.menuDivider, 'aria-hidden': 'true' }),
           menuButton('回传主会话', () => {
@@ -637,22 +640,38 @@ window.__ModuleLoader__.load({
       const [status, setStatus] = useState('')
       const [workspaceId, setWorkspaceId] = useState('')
       const [workspaces, setWorkspaces] = useState([])
+      const applyWorkspaceList = list => {
+        setWorkspaces(list)
+        setWorkspaceId(current => current === ''
+          || list.some(workspace => workspace.id === current && workspace.available !== false)
+          ? current
+          : '')
+      }
       const loadWorkspaces = async () => {
         try {
           const result = await rpc('workspaces')
-          setWorkspaces(Array.isArray(result?.workspaces) ? result.workspaces : [])
+          applyWorkspaceList(Array.isArray(result?.workspaces) ? result.workspaces : [])
         } catch {}
       }
       React.useEffect(() => {
         let live = true
         rpc('workspaces').then(result => {
-          if (live) setWorkspaces(Array.isArray(result?.workspaces) ? result.workspaces : [])
+          if (live) applyWorkspaceList(Array.isArray(result?.workspaces) ? result.workspaces : [])
         }).catch(() => {})
         return () => { live = false }
       }, [])
       const promote = async () => {
         setBusy(true); setStatus('保存中…')
         try {
+          if (workspaceId !== '') {
+            const latest = await rpc('workspaces')
+            const list = Array.isArray(latest?.workspaces) ? latest.workspaces : []
+            applyWorkspaceList(list)
+            if (!list.some(workspace => workspace.id === workspaceId && workspace.available !== false)) {
+              setStatus('所选 Workspace 已不可用，请重新选择')
+              return
+            }
+          }
           const result = await rpc('promote', {
             sidechatId: value.sidechatId,
             ...(workspaceId === '' ? {} : { workspaceId }),
