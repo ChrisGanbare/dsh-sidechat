@@ -1,9 +1,10 @@
-// dsh-sidechat Host half: sidechat child lifecycle, index, backhaul, promote.
+// dsh-sidechat Host half: single-writer index transactions, child lifecycle, backhaul, promote.
 import { createHash, randomUUID } from 'node:crypto'
-import { appendFile, mkdir, readFile, rename, unlink, writeFile } from 'node:fs/promises'
+import { appendFile, mkdir, readFile, realpath, rename, unlink, writeFile } from 'node:fs/promises'
 import { connect, createServer } from 'node:net'
-import { tmpdir, homedir } from 'node:os'
+import { homedir, tmpdir } from 'node:os'
 import { basename, join, resolve, sep } from 'node:path'
+
 function resolveProfile(home) {
   if (typeof process.env.DSH_PROFILE === 'string' && process.env.DSH_PROFILE !== '') return process.env.DSH_PROFILE
   const args = process.argv
@@ -126,14 +127,12 @@ export function apply(ctx) {
   const profile = typeof resolvedProfileDir === 'string' && resolvedProfileDir !== ''
     ? basename(resolvedProfileDir)
     : resolveProfile(home)
-  const indexDir = join(home, 'sidechat', profile)
-  const indexPath = join(indexDir, 'index.json')
-  const lockHash = createHash('sha256').update(indexDir.toLowerCase()).digest('hex').slice(0, 20)
-  const lockName = process.platform === 'win32'
-    ? `\\\\.\\pipe\\dsh-sidechat-${lockHash}`
-    : join(tmpdir(), `dsh-sidechat-${lockHash}.sock`)
+  let indexDir = resolve(home, 'sidechat', profile)
+  let indexPath = join(indexDir, 'index.json')
+  let lockName = ''
+
   let state = { version: 1, chats: [] }
-  let writeChain = Promise.resolve()
+  let writeQueue = Promise.resolve()
   let indexError
   let lockError
   let lockServer
@@ -141,12 +140,15 @@ export function apply(ctx) {
   let loadedOnce = false
   let closing = false
   let reconcileError
+  let reconcileTasks = []
+  let activeWriteController
   const hostId = randomUUID()
+  const active = new Set()
   const sleep = ms => new Promise(done => setTimeout(done, ms))
 
   const acquireLock = async () => {
-    for (let attempt = 0; attempt < 30; attempt += 1) {
-      const acquired = await new Promise(resolve => {
+    for (let attempt = 0; attempt < 600; attempt += 1) {
+      const acquired = await new Promise(finishPromise => {
         const server = createServer()
         let settled = false
         const finish = value => {
@@ -154,7 +156,7 @@ export function apply(ctx) {
           settled = true
           server.removeListener('error', onError)
           server.removeListener('listening', onListening)
-          resolve(value)
+          finishPromise(value)
         }
         const onError = error => {
           if (error?.code === 'EADDRINUSE' || error?.code === 'EACCES') { finish(false); return }
@@ -172,12 +174,12 @@ export function apply(ctx) {
       })
       if (acquired) return
       if (process.platform !== 'win32') {
-        const stale = await new Promise(resolve => {
+        const stale = await new Promise(finishPromise => {
           try {
             const socket = connect(lockName)
-            socket.once('connect', () => { socket.destroy(); resolve(false) })
-            socket.once('error', () => resolve(true))
-          } catch { resolve(true) }
+            socket.once('connect', () => { socket.destroy(); finishPromise(false) })
+            socket.once('error', () => finishPromise(true))
+          } catch { finishPromise(true) }
         })
         if (stale) {
           try { await unlink(lockName) } catch {}
@@ -194,13 +196,27 @@ export function apply(ctx) {
     lockServer = undefined
     lockHeld = false
     if (server === undefined) return
-    await new Promise(resolve => server.close(() => resolve()))
+    await new Promise(done => server.close(() => done()))
   }
 
   const load = async () => {
     try {
       const parsed = JSON.parse(await readFile(indexPath, 'utf8'))
       if (parsed?.version !== 1 || !Array.isArray(parsed.chats)) throw new Error('侧聊索引格式不支持')
+      const valid = parsed.chats.filter(chat => chat !== null && typeof chat === 'object' && typeof chat.sidechatId === 'string')
+      if (valid.length !== parsed.chats.length) {
+        reconcileError = new Error('侧聊索引包含无效记录，已忽略并等待下一次提交清理')
+        parsed.chats = valid
+      }
+      for (const chat of parsed.chats) {
+        if (Array.isArray(chat.deliveries)) {
+          chat.deliveries = chat.deliveries.map(delivery => (
+            delivery?.status === 'accepted' || delivery?.status === 'queued'
+              ? { ...delivery, status: 'unknown' }
+              : delivery
+          ))
+        }
+      }
       state = parsed
     } catch (error) {
       if (error?.code !== 'ENOENT') indexError = error
@@ -208,75 +224,358 @@ export function apply(ctx) {
       loadedOnce = true
     }
   }
-  const loaded = acquireLock().then(load)
-  const save = (force = false) => {
-    if (lockError !== undefined || indexError !== undefined) return Promise.reject(lockError ?? indexError)
-    if (!loadedOnce) return Promise.reject(new Error('侧聊索引尚未加载'))
-    if (!lockHeld) return Promise.reject(new Error('当前 Host 未持有侧聊索引锁'))
-    const body = JSON.stringify(state, null, 2)
-    const run = writeChain.then(async () => {
+
+  const writeIndex = async next => {
+    const controller = new AbortController()
+    activeWriteController = controller
+    const timer = setTimeout(() => controller.abort(), 5000)
+    let temporary
+    try {
       await mkdir(indexDir, { recursive: true })
-      const temporary = `${indexPath}.${randomUUID()}.tmp`
-      await writeFile(temporary, body, 'utf8')
+      if (closing) throw new Error('侧聊 Host 正在关闭')
+      temporary = `${indexPath}.${randomUUID()}.tmp`
+      await writeFile(temporary, JSON.stringify(next, null, 2), { encoding: 'utf8', signal: controller.signal })
+      clearTimeout(timer)
+      if (closing) throw new Error('侧聊 Host 正在关闭')
       await rename(temporary, indexPath)
+    } catch (error) {
+      clearTimeout(timer)
+      if (temporary !== undefined) try { await unlink(temporary) } catch {}
+      throw error
+    } finally {
+      clearTimeout(timer)
+      if (activeWriteController === controller) activeWriteController = undefined
+    }
+  }
+
+  // Every state change goes through this single writer. A failed write leaves both
+  // memory and disk at the previous committed state; no rollback path can leak.
+  const commit = async mutate => {
+    if (closing) throw new Error('侧聊 Host 正在关闭')
+    if (lockError !== undefined) throw lockError
+    if (indexError !== undefined) throw indexError
+    if (!loadedOnce) throw new Error('侧聊索引尚未加载')
+    if (!lockHeld) throw new Error('当前 Host 未持有侧聊索引锁')
+    const run = writeQueue.then(async () => {
+      if (closing) throw new Error('侧聊 Host 正在关闭')
+      if (lockError !== undefined) throw lockError
+      if (indexError !== undefined) throw indexError
+      if (!lockHeld) throw new Error('当前 Host 未持有侧聊索引锁')
+      const draft = JSON.parse(JSON.stringify(state))
+      const result = mutate(draft)
+      await writeIndex(draft)
+      state = draft
       reconcileError = undefined
+      return result
     })
-    writeChain = run.catch(() => {})
+    writeQueue = run.catch(() => {})
     return run
   }
-  const find = sidechatId => state.chats.find(chat => chat.sidechatId === sidechatId)
-  const RECOVERY_KEYS = [
-    'status', 'promotingRootId', 'promotingWorkspaceId', 'promotedSessionId', 'promotedWorkspaceId',
-    'policySet', 'policyHost', 'error', 'messageId',
-  ]
-  const snapshotRecovery = chat => {
-    const snapshot = {}
-    for (const key of RECOVERY_KEYS) {
-      if (Object.hasOwn(chat, key)) snapshot[key] = chat[key]
-    }
-    return snapshot
-  }
-  const restoreRecovery = (chat, snapshot) => {
-    for (const key of RECOVERY_KEYS) {
-      if (Object.hasOwn(snapshot, key)) chat[key] = snapshot[key]
-      else delete chat[key]
-    }
-  }
-  let createQueue = Promise.resolve()
-  let promoteQueue = Promise.resolve()
 
+  const loaded = (async () => {
+    try {
+      await mkdir(indexDir, { recursive: true })
+      indexDir = await realpath(indexDir)
+    } catch (error) {
+      lockError = new Error('无法规范化侧聊索引路径，已停止读写：' + (error?.message ?? error))
+      loadedOnce = true
+      return
+    }
+    indexPath = join(indexDir, 'index.json')
+    const lockHash = createHash('sha256').update(indexDir.toLowerCase()).digest('hex').slice(0, 20)
+    lockName = process.platform === 'win32'
+      ? `\\\\.\\pipe\\dsh-sidechat-${lockHash}`
+      : join(tmpdir(), `dsh-sidechat-${lockHash}.sock`)
+    await acquireLock()
+    await load()
+  })()
+  const find = sidechatId => state.chats.find(chat => chat?.sidechatId === sidechatId)
+  const findIn = (draft, sidechatId) => draft.chats.find(chat => chat?.sidechatId === sidechatId)
   const readEvents = async sessionId => eventsOf(await ctx.sessionQuery.readSession(sessionId))
   const envelope = value => ({ ok: true, value })
   const failure = message => ({ ok: false, error: { code: 'sidechat/request-failed', message: String(message), details: {} } })
 
+  const sessionState = async sessionId => {
+    try {
+      const events = eventsOf(await ctx.sessionQuery.readSession(sessionId))
+      return events.length > 0 ? 'exists' : 'unknown'
+    } catch (error) {
+      if (error?.code === 'SESSION_QUERY_SESSION_NOT_FOUND') return 'unknown'
+      return 'error'
+    }
+  }
+
+  const firstQuestionPresent = async chat => {
+    if (typeof chat.prompt !== 'string' || chat.prompt.trim() === '') return false
+    try {
+      const events = await readEvents(chat.childId)
+      const firstUser = events.find(event => event?.type === 'user/message')
+      if (firstUser === undefined) return false
+      const content = firstUser.data?.content
+      if (!Array.isArray(content) || content.length !== 1) return false
+      const block = content[0]
+      return block?.type === 'text' && typeof block.text === 'string' && block.text === chat.prompt
+    } catch {
+      return false
+    }
+  }
+
+  const setError = async (sidechatId, message) => {
+    await commit(draft => {
+      const chat = findIn(draft, sidechatId)
+      if (chat !== undefined && chat.status !== 'abandoned' && chat.status !== 'promoted') {
+        chat.error = String(message)
+        chat.needsUser = true
+      }
+    }).catch(() => {})
+  }
+
+  const applyRootPolicy = async (chat, rootId) => {
+    const parent = ctx.agents.get(chat.parentSessionId)
+    if (parent === undefined) return false
+    const policy = ctx.approval.effectivePolicy(parent.session)
+    const existing = ctx.agents.get(rootId)
+    if (existing !== undefined) {
+      ctx.approval.setPolicy(existing, policy)
+      return true
+    }
+    const handle = await ctx.agents.resume({ resumeSessionId: rootId })
+    ctx.approval.setPolicy(handle.agent, policy)
+    return true
+  }
+
+  const workspaceCandidates = (chat, payload) => {
+    const candidates = []
+    if (typeof payload?.workspaceId === 'string') {
+      const explicit = ctx.workspaceRegistry.get(payload.workspaceId)
+      if (explicit !== undefined) candidates.push(explicit)
+    }
+    if (typeof chat.promotingWorkspaceId === 'string') {
+      const remembered = ctx.workspaceRegistry.get(chat.promotingWorkspaceId)
+      if (remembered !== undefined && !candidates.some(item => item.id === remembered.id)) candidates.push(remembered)
+    }
+    for (const workspace of ctx.workspaceRegistry.list()) {
+      if (!candidates.some(item => item.id === workspace.id)) candidates.push(workspace)
+    }
+    return candidates
+  }
+
+  const resolvePromotionWorkspace = async (chat, payload, rootId) => {
+    const candidates = workspaceCandidates(chat, payload)
+    if (typeof payload?.workspaceId === 'string') {
+      const explicit = ctx.workspaceRegistry.get(payload.workspaceId)
+      if (explicit === undefined) throw new Error('指定的 Workspace 不存在')
+      if (rootId === undefined || explicit.sessionIds.includes(rootId)) return explicit
+    }
+    if (typeof rootId === 'string') {
+      const attached = candidates.find(workspace => workspace.sessionIds.includes(rootId))
+      if (attached !== undefined) return attached
+      throw new Error('没有任何 Workspace 能证明原 root 存在')
+    }
+    if (typeof chat.promotingWorkspaceId === 'string') {
+      const remembered = ctx.workspaceRegistry.get(chat.promotingWorkspaceId)
+      if (remembered !== undefined) return remembered
+      throw new Error('原 Workspace 不可用；请指定 Workspace 后重试')
+    }
+    const source = candidates.find(workspace => workspace.sessionIds.includes(chat.parentSessionId))
+    if (source !== undefined) return source
+    throw new Error('没有可用的 Workspace；请先在界面中选择或创建 Workspace')
+  }
+
+  const tryAttachPromotion = async (chat, rootId, candidates, requireEvidence, explicitWorkspaceId) => {
+    const explicit = typeof explicitWorkspaceId === 'string'
+      ? ctx.workspaceRegistry.get(explicitWorkspaceId)
+      : undefined
+    if (typeof explicitWorkspaceId === 'string' && explicit === undefined) {
+      throw new Error('指定的 Workspace 不存在')
+    }
+    let workspace = explicit
+    if (workspace === undefined) {
+      workspace = candidates.find(item => item.sessionIds.includes(rootId))
+      if (workspace === undefined) {
+        throw new Error(requireEvidence
+          ? '没有任何 Workspace 能证明原 root 存在'
+          : '原 Workspace 不可用；请指定 Workspace 后重试')
+      }
+    }
+    const hadMembership = workspace.sessionIds.includes(rootId)
+    const policyApplied = await applyRootPolicy(chat, rootId)
+    const fresh = ctx.workspaceRegistry.get(workspace.id)
+    if (fresh === undefined) throw new Error('Workspace 在恢复期间被删除；请指定 Workspace 后重试')
+    if (explicit === undefined && hadMembership && !fresh.sessionIds.includes(rootId)) {
+      throw new Error('root 在恢复期间被移出 Workspace；请指定 Workspace 后重试')
+    }
+    if (!fresh.sessionIds.includes(rootId)) await fresh.attachSession(rootId)
+    return { workspace: fresh, policyApplied }
+  }
+
+  const reconcileChat = async (sidechatId, options = {}) => {
+    if (closing) return find(sidechatId)
+    const current = find(sidechatId)
+    if (current === undefined) return undefined
+    if (current.status === 'creating') {
+      if (current.phase === 'reserved') {
+        if (options.allowAttach !== true) {
+          await setError(sidechatId, '创建尚未调用宿主；请重新发送或放弃')
+          return find(sidechatId)
+        }
+        await commit(draft => {
+          draft.chats = draft.chats.filter(chat => chat.sidechatId !== sidechatId)
+        })
+        return undefined
+      }
+      const childState = await sessionState(current.childId)
+      if (closing) return find(sidechatId)
+      if (childState === 'unknown' || childState === 'error') {
+        await setError(sidechatId, '创建状态暂时无法确认，单条重试即可，不影响其他侧聊')
+        return find(sidechatId)
+      }
+      if (!await firstQuestionPresent(current)) {
+        await setError(sidechatId, '子会话已初始化但首问未确认；草稿保留，可重试')
+        return find(sidechatId)
+      }
+      if (closing) return find(sidechatId)
+      await commit(draft => {
+        const chat = findIn(draft, sidechatId)
+        if (chat === undefined || chat.status !== 'creating') return
+        chat.status = 'child'
+        delete chat.phase
+        delete chat.error
+        delete chat.needsUser
+      })
+      return find(sidechatId)
+    }
+    if (current.status !== 'promoting') return current
+    if (current.phase === 'reserved') {
+      if (options.allowAttach !== true) {
+        await setError(sidechatId, '保存尚未调用宿主；请重试保存或放弃')
+        return find(sidechatId)
+      }
+      await commit(draft => {
+        const chat = findIn(draft, sidechatId)
+        if (chat === undefined || chat.status !== 'promoting' || chat.phase !== 'reserved') return
+        chat.status = 'child'
+        delete chat.promotingRootId
+        delete chat.policySet
+        delete chat.policyHost
+        delete chat.phase
+        delete chat.error
+        delete chat.needsUser
+      })
+      return find(sidechatId)
+    }
+    const rootId = current.promotingRootId
+    if (typeof rootId !== 'string') {
+      await setError(sidechatId, '保存已发起但缺少 root 标识；为避免重复 root，请人工处理')
+      return find(sidechatId)
+    }
+    const rootState = await sessionState(rootId)
+    if (closing) return find(sidechatId)
+    if (rootState === 'unknown') {
+      await setError(sidechatId, '无法确认原 root 是否存在；已保留 root ID，等待人工重试')
+      return find(sidechatId)
+    }
+    if (rootState === 'error' || rootState === 'missing') {
+      await setError(sidechatId, '保存状态暂时无法确认；为避免重复 root，已保留原 root ID')
+      return find(sidechatId)
+    }
+    const candidates = workspaceCandidates(current, options)
+    if (rootState === 'unknown' && !candidates.some(item => item.sessionIds.includes(rootId))) {
+      await setError(sidechatId, '暂时无法确认原 root 是否存在；为避免重复 root，单条重试')
+      return find(sidechatId)
+    }
+    if (options.allowAttach !== true) {
+      await setError(sidechatId, '保存已发起但未自动重试；请点击保存或重试恢复')
+      return find(sidechatId)
+    }
+    let attached
+    try {
+      attached = await tryAttachPromotion(current, rootId, candidates, rootState === 'unknown', options.workspaceId)
+    } catch (error) {
+      await setError(sidechatId, '保存恢复失败，再次保存会复用原 root：' + (error?.message ?? error))
+      await commit(draft => {
+        const chat = findIn(draft, sidechatId)
+        if (chat !== undefined && chat.status === 'promoting' && chat.promotingRootId === rootId) chat.status = 'child'
+      }).catch(() => {})
+      return find(sidechatId)
+    }
+    await commit(draft => {
+      const chat = findIn(draft, sidechatId)
+      if (chat === undefined || chat.status !== 'promoting' || chat.promotingRootId !== rootId) return
+      chat.status = 'promoted'
+      chat.promotedSessionId = rootId
+      chat.promotedWorkspaceId = attached.workspace.id
+      delete chat.phase
+      if (attached.policyApplied) {
+        chat.policySet = true
+        chat.policyHost = hostId
+      }
+      delete chat.promotingRootId
+      delete chat.promotingWorkspaceId
+      delete chat.error
+    })
+    return find(sidechatId)
+  }
+
+  const reconcile = async () => {
+    if (lockError !== undefined || indexError !== undefined) return
+    const tasks = []
+    for (const chat of [...state.chats]) {
+      if (chat.status !== 'creating' && chat.status !== 'promoting') continue
+      tasks.push(reconcileChat(chat.sidechatId, { allowAttach: false }).catch(error => { reconcileError = error }))
+    }
+    reconcileTasks = tasks
+    if (tasks.length === 0) return
+    await Promise.race([Promise.allSettled(tasks), sleep(3000)])
+  }
+  const ready = loaded
+  const reconcilePromise = loaded.then(reconcile).catch(error => { reconcileError = error })
+
+  const operationQueues = new Map()
+  const enqueue = (key, task) => {
+    const previous = operationQueues.get(key) ?? Promise.resolve()
+    const run = previous.then(task)
+    const chained = run.catch(() => {})
+    operationQueues.set(key, chained)
+    chained.finally(() => {
+      if (operationQueues.get(key) === chained) operationQueues.delete(key)
+    })
+    return run
+  }
+
   const createInner = async payload => {
     const sidechatId = typeof payload?.sidechatId === 'string' && payload.sidechatId !== '' ? payload.sidechatId : randomUUID()
+    const requestedQuestion = typeof payload?.question === 'string' ? payload.question.trim() : ''
+    if (requestedQuestion === '') throw new Error('问题为空')
+    const conflictingQuestion = chat => {
+      return typeof chat?.question !== 'string' || chat.question !== requestedQuestion
+    }
     let existing = find(sidechatId)
-    if (existing !== undefined && existing.status === 'create-failed') {
-      const existingChildState = await sessionState(existing.childId)
-      if (existingChildState === 'exists') {
-        existing.status = 'child'
-        delete existing.error
-        await save()
-        return {
-          sidechatId,
-          childId: existing.childId,
-          parentSessionId: existing.parentSessionId,
-          address: { parentSessionId: existing.parentSessionId, childSessionId: existing.childId, mode: 'continuable' },
-          messageId: existing.messageId ?? null,
-        }
-      }
-      if (existingChildState === 'unknown') throw new Error('上次创建状态未确认，请先用重试恢复')
-      state.chats = state.chats.filter(chat => chat.sidechatId !== sidechatId)
-      await save()
+    if (existing?.status === 'creating' && existing.phase === 'reserved') {
+      await commit(draft => {
+        draft.chats = draft.chats.filter(chat => chat.sidechatId !== sidechatId)
+      })
       existing = undefined
     }
-    if (existing !== undefined) {
-      if (existing.status === 'creating') {
-        const changed = await reconcileChat(existing)
-        if (changed) await save()
+    if (existing?.status === 'promoted') {
+      if (conflictingQuestion(existing)) throw new Error('该草稿已创建为另一问题，请新建侧边聊天')
+      return {
+        sidechatId,
+        childId: existing.childId,
+        parentSessionId: existing.parentSessionId,
+        address: { parentSessionId: existing.parentSessionId, childSessionId: existing.childId, mode: 'continuable' },
+        messageId: existing.messageId ?? null,
       }
-      if (existing.status === 'child' || existing.status === 'promoted') {
+    }
+    if (existing?.status === 'promoting') throw new Error('保存正在恢复，请稍后再试')
+    if (existing?.status === 'abandoned') throw new Error('该草稿已放弃，请新建侧边聊天')
+    if (existing !== undefined && (existing.status === 'create-failed' || existing.status === 'creating')) {
+      await reconcileChat(sidechatId)
+      existing = find(sidechatId)
+    }
+    if (existing !== undefined) {
+      if (existing.status === 'promoted') {
+        if (conflictingQuestion(existing)) throw new Error('该草稿已创建为另一问题，请新建侧边聊天')
         return {
           sidechatId,
           childId: existing.childId,
@@ -285,8 +584,40 @@ export function apply(ctx) {
           messageId: existing.messageId ?? null,
         }
       }
-      throw new Error('侧聊创建状态未知，请勿重复提交')
+      if (existing.status === 'child') {
+        if (conflictingQuestion(existing)) throw new Error('该草稿已创建为另一问题，请新建侧边聊天')
+        return {
+          sidechatId,
+          childId: existing.childId,
+          parentSessionId: existing.parentSessionId,
+          address: { parentSessionId: existing.parentSessionId, childSessionId: existing.childId, mode: 'continuable' },
+          messageId: existing.messageId ?? null,
+        }
+      }
+      if (existing.status === 'promoting') throw new Error('保存正在恢复，请稍后再试')
+      if (conflictingQuestion(existing)) throw new Error('该草稿已创建为另一问题，请新建侧边聊天')
+      const existingChildState = await sessionState(existing.childId)
+      if (existingChildState === 'exists' && await firstQuestionPresent(existing)) {
+        await commit(draft => {
+          const chat = findIn(draft, sidechatId)
+          if (chat === undefined) return
+          chat.status = 'child'
+          chat.messageId = chat.messageId ?? null
+          delete chat.error
+        delete chat.needsUser
+        })
+        const adopted = find(sidechatId)
+        return {
+          sidechatId,
+          childId: adopted.childId,
+          parentSessionId: adopted.parentSessionId,
+          address: { parentSessionId: adopted.parentSessionId, childSessionId: adopted.childId, mode: 'continuable' },
+          messageId: adopted.messageId ?? null,
+        }
+      }
+      throw new Error('侧聊创建状态未确认，请使用重试恢复，避免重复提交')
     }
+
     const sourceSessionId = payload?.sourceSessionId
     const source = ctx.agents.get(sourceSessionId)
     if (source === undefined || source === null) throw new Error('来源会话不在运行中，无法创建侧聊')
@@ -298,8 +629,7 @@ export function apply(ctx) {
       ? payload.title.trim().slice(0, 60)
       : question.slice(0, 60)
     const events = await readEvents(sourceSessionId)
-    const context = contextText(events, mode)
-    const prompt = buildPrompt(context, quote, question)
+    const prompt = buildPrompt(contextText(events, mode), quote, question)
     const childId = randomUUID()
     const runId = randomUUID().slice(0, 8)
     const cwd = source.session.header.cwd
@@ -312,19 +642,23 @@ export function apply(ctx) {
       title,
       cwd: cwd ?? null,
       mode,
+      question,
+      prompt,
       createdAt: Date.now(),
       status: 'creating',
+      phase: 'reserved',
       messageId: null,
     }
-    state.chats = [record, ...state.chats.filter(chat => chat.sidechatId !== sidechatId)]
-    try {
-      await save()
-    } catch (error) {
-      state.chats = state.chats.filter(chat => chat.sidechatId !== sidechatId)
-      throw error
-    }
+    await commit(draft => {
+      draft.chats = [record, ...draft.chats.filter(chat => chat.sidechatId !== sidechatId)]
+    })
     let activation
     try {
+      await commit(draft => {
+        const chat = findIn(draft, sidechatId)
+        if (chat === undefined) throw new Error('侧聊记录已不存在')
+        chat.phase = 'activating'
+      })
       activation = await ctx.subagents.startActivation({
         provider: 'spawn',
         parent: source,
@@ -337,19 +671,23 @@ export function apply(ctx) {
         signal: controller.signal,
       })
     } catch (error) {
-      record.status = 'creating'
-      record.error = '创建未确认，请使用重试恢复：' + (error?.message ?? error)
-      await save().catch(() => {})
-      throw new Error(record.error)
+      await setError(sidechatId, '创建未确认，请使用重试恢复：' + (error?.message ?? error))
+      throw new Error('创建未确认，请使用重试恢复')
     }
-    record.status = 'child'
-    record.messageId = activation.messageId
     try {
-      await save()
+      await commit(draft => {
+        const chat = findIn(draft, sidechatId)
+        if (chat === undefined) throw new Error('侧聊记录已不存在')
+        chat.status = 'child'
+        chat.messageId = activation.messageId
+        delete chat.phase
+        delete chat.error
+        delete chat.needsUser
+        delete chat.needsUser
+      })
     } catch (error) {
-      record.status = 'creating'
-      record.error = '侧聊已创建但索引写入失败，可重试恢复：' + (error?.message ?? error)
-      throw new Error(record.error)
+      await setError(sidechatId, '侧聊已创建但索引写入失败，请重试恢复：' + (error?.message ?? error))
+      throw new Error('侧聊已创建但索引写入失败，请重试恢复')
     }
     return {
       sidechatId,
@@ -360,39 +698,51 @@ export function apply(ctx) {
     }
   }
   const create = payload => {
-    const run = createQueue.then(() => createInner(payload))
-    createQueue = run.catch(() => {})
-    return run
+    const sidechatId = typeof payload?.sidechatId === 'string' && payload.sidechatId !== '' ? payload.sidechatId : randomUUID()
+    const request = { ...payload, sidechatId }
+    return enqueue(sidechatId, () => createInner(request))
   }
 
   const deliver = async payload => {
     const sidechatId = payload?.sidechatId
     const chat = find(sidechatId)
     if (chat === undefined) throw new Error('侧聊不存在')
-    const parent = ctx.agents.get(chat.parentSessionId)
-    if (parent === undefined || parent === null) throw new Error('来源会话不在运行中')
     const text = typeof payload?.text === 'string' ? payload.text.trim() : ''
     if (text === '') throw new Error('回传内容为空')
     const messageId = typeof payload?.messageId === 'string' && payload.messageId !== '' ? payload.messageId : randomUUID()
-    if (!Array.isArray(chat.deliveries)) chat.deliveries = []
-    const existing = chat.deliveries.find(item => item.messageId === messageId)
-    if (existing !== undefined) {
-      return { messageId, status: existing.status === 'pending' ? 'unknown' : existing.status }
+    const known = Array.isArray(chat.deliveries)
+      ? chat.deliveries.find(item => item.messageId === messageId)
+      : undefined
+    if (known !== undefined) {
+      return { messageId, status: 'unknown' }
     }
-    const display = `【侧聊回传】\n${text}`
-    chat.deliveries.push({ messageId, status: 'pending', targetSessionId: chat.parentSessionId, textHash: text.length, createdAt: Date.now() })
-    const entry = chat.deliveries.find(item => item.messageId === messageId)
+    let reservation
     try {
-      await save()
-    } catch (error) {
-      chat.deliveries = chat.deliveries.filter(item => item.messageId !== messageId)
-      throw error
+      reservation = await commit(draft => {
+        const current = findIn(draft, sidechatId)
+        if (current === undefined) throw new Error('侧聊不存在')
+        if (!Array.isArray(current.deliveries)) current.deliveries = []
+        const existing = current.deliveries.find(item => item.messageId === messageId)
+        if (existing !== undefined) return { existing: true, status: existing.status }
+        current.deliveries.push({
+          messageId, status: 'pending', targetSessionId: current.parentSessionId,
+          textHash: text.length, createdAt: Date.now(),
+        })
+        return { existing: false, status: 'pending' }
+      })
+    } catch {
+      return { messageId, status: 'unknown' }
     }
+    if (reservation.existing === true) {
+      return { messageId, status: 'unknown' }
+    }
+    const parent = ctx.agents.get(chat.parentSessionId)
+    if (parent === undefined || parent === null) return { messageId, status: 'unknown' }
     try {
       parent.followup({
         id: messageId,
         role: 'user',
-        content: [{ type: 'text', text: display }],
+        content: [{ type: 'text', text: `【侧聊回传】\n${text}` }],
         source: {
           kind: 'sidechat',
           sidechatId: chat.sidechatId,
@@ -402,133 +752,82 @@ export function apply(ctx) {
         },
       })
     } catch (error) {
-      if (entry !== undefined) {
-        entry.status = 'unknown'
-        entry.error = String(error?.message ?? error)
-      }
-      await save().catch(() => {})
+      await setError(sidechatId, '回传结果未知：' + (error?.message ?? error))
+      await commit(draft => {
+        const current = findIn(draft, sidechatId)
+        const entry = current?.deliveries?.find(item => item.messageId === messageId)
+        if (entry !== undefined) entry.status = 'unknown'
+      }).catch(() => {})
       return { messageId, status: 'unknown' }
     }
-    if (entry !== undefined) entry.status = 'accepted'
     try {
-      await save()
+      await commit(draft => {
+        const current = findIn(draft, sidechatId)
+        const entry = current?.deliveries?.find(item => item.messageId === messageId)
+        if (entry !== undefined) entry.status = 'unknown'
+      })
     } catch {
       return { messageId, status: 'unknown' }
     }
-    return { messageId, status: 'accepted' }
+    return { messageId, status: 'unknown' }
   }
 
-  const resolvePromotionWorkspace = async (chat, payload) => {
-    if (typeof payload?.workspaceId === 'string') {
-      const explicit = ctx.workspaceRegistry.get(payload.workspaceId)
-      if (explicit === undefined) throw new Error('指定的 Workspace 不存在')
-      return explicit
+  const recoverPromotion = async (chat, payload) => {
+    const sidechatId = chat.sidechatId
+    const rootId = chat.promotingRootId
+    const rootState = await sessionState(rootId)
+    const candidates = workspaceCandidates(chat, payload)
+    if (rootState === 'unknown') {
+      await setError(sidechatId, '无法确认原 root 是否存在；已保留 root ID，等待人工重试')
+      throw new Error('无法确认原 root 是否存在；已保留 root ID')
     }
-    if (typeof chat.promotingWorkspaceId === 'string') {
-      const remembered = ctx.workspaceRegistry.get(chat.promotingWorkspaceId)
-      if (remembered !== undefined) return remembered
+    if (rootState === 'error' || rootState === 'missing') {
+      await setError(sidechatId, '无法确认原 root 状态；为避免重复 root，已保留原 root ID')
+      throw new Error('无法确认原 root 状态；已保留原 root ID')
     }
-    const source = ctx.workspaceRegistry.list().find(item => item.sessionIds.includes(chat.parentSessionId))
-    if (source !== undefined) return source
-    if (chat.cwd !== null) return ctx.workspaceRegistry.create(chat.cwd)
-    throw new Error('侧聊没有 cwd，无法保存到 Workspace')
-  }
-
-  const ensureRootPolicy = async (chat, rootId) => {
-    if (chat.policySet === true && chat.policyHost === hostId) return
-    const parent = ctx.agents.get(chat.parentSessionId)
-    const policy = parent === undefined ? 'ask' : ctx.approval.effectivePolicy(parent.session)
-    const existing = ctx.agents.get(rootId)
-    if (existing !== undefined) {
-      ctx.approval.setPolicy(existing, policy)
-      chat.policySet = true
-      chat.policyHost = hostId
-      return
+    const requireEvidence = rootState === 'unknown'
+    if (requireEvidence && !candidates.some(item => item.sessionIds.includes(rootId))) {
+      await setError(sidechatId, '无法确认原 root 的 Workspace；已保留原 root ID')
+      throw new Error('无法确认原 root 的 Workspace；已保留原 root ID')
     }
-    const handle = await ctx.agents.resume({ resumeSessionId: rootId })
-    ctx.approval.setPolicy(handle.agent, policy)
-    chat.policySet = true
-    chat.policyHost = hostId
+    let attached
+    try {
+      attached = await tryAttachPromotion(chat, rootId, candidates, requireEvidence, payload?.workspaceId)
+    } catch (error) {
+      await setError(sidechatId, '保存恢复失败，再次保存会复用原 root：' + (error?.message ?? error))
+      throw new Error('保存恢复失败，再次保存会复用原 root')
+    }
+    await commit(draft => {
+      const current = findIn(draft, sidechatId)
+      if (current === undefined) return
+      current.status = 'promoted'
+      current.promotedSessionId = rootId
+      current.promotedWorkspaceId = attached.workspace.id
+      delete current.phase
+      if (attached.policyApplied) {
+        current.policySet = true
+        current.policyHost = hostId
+      }
+      delete current.promotingRootId
+      delete current.promotingWorkspaceId
+      delete current.error
+      delete current.needsUser
+    })
+    return { promotedSessionId: rootId, workspaceId: attached.workspace.id }
   }
 
   const promoteInner = async payload => {
     const chat = find(payload?.sidechatId)
     if (chat === undefined) throw new Error('侧聊不存在')
-    if (chat.status === 'child' && typeof chat.promotingRootId === 'string') {
-      const rootId = chat.promotingRootId
-      const rootState = await sessionState(rootId)
-      if (rootState === 'error') {
-        chat.error = '无法确认上次保存的 root 状态，请稍后再试'
-        await save().catch(() => {})
-        throw new Error(chat.error)
-      }
-      if (rootState === 'unknown') {
-        const remembered = typeof chat.promotingWorkspaceId === 'string'
-          ? ctx.workspaceRegistry.get(chat.promotingWorkspaceId)
-          : undefined
-        const explicit = typeof payload?.workspaceId === 'string'
-          ? ctx.workspaceRegistry.get(payload.workspaceId)
-          : undefined
-        const known = [remembered, explicit].find(workspace => workspace?.sessionIds.includes(rootId))
-        if (known === undefined) {
-          chat.error = '暂时无法确认原 root 是否存在；为避免重复 root，请稍后重试'
-          await save().catch(() => {})
-          throw new Error(chat.error)
-        }
-      }
-      if (rootState === 'missing') {
-        chat.error = '原 root 可能不存在；为避免重复 root，请先确认后再重试'
-        await save().catch(() => {})
-        throw new Error(chat.error)
-      }
-      if (rootState === 'exists' || rootState === 'unknown') {
-        let workspace
-        try {
-          workspace = await resolvePromotionWorkspace(chat, payload)
-        } catch (error) {
-          chat.error = '上次保存未完成，目标 Workspace 不可用：' + (error?.message ?? error)
-          await save().catch(() => {})
-          throw new Error(chat.error)
-        }
-        try {
-          await ensureRootPolicy(chat, rootId)
-          if (!workspace.sessionIds.includes(rootId)) await workspace.attachSession(rootId)
-          chat.promotingWorkspaceId = workspace.id
-        } catch (error) {
-          chat.error = '上次保存未完成，无法附挂原 root：' + (error?.message ?? error)
-          await save().catch(() => {})
-          throw new Error(chat.error)
-        }
-        chat.status = 'promoted'
-        chat.promotedSessionId = rootId
-        chat.promotedWorkspaceId = workspace.id
-        delete chat.promotingRootId
-        delete chat.promotingWorkspaceId
-        delete chat.error
-        try {
-          await save()
-        } catch (error) {
-          chat.status = 'child'
-          chat.promotingRootId = rootId
-          chat.promotingWorkspaceId = workspace.id
-          delete chat.promotedSessionId
-          delete chat.promotedWorkspaceId
-          chat.error = '附挂已成功但索引写入失败，再次保存会复用原 root：' + (error?.message ?? error)
-          throw new Error(chat.error)
-        }
-        return { promotedSessionId: rootId, workspaceId: workspace.id }
-      }
-      chat.status = 'child'
-      delete chat.promotingRootId
-      delete chat.promotingWorkspaceId
-      delete chat.policySet
-      delete chat.error
-      await save().catch(() => {})
-    }
     if (chat.status === 'promoted' && chat.promotedSessionId !== undefined) {
       return { promotedSessionId: chat.promotedSessionId, workspaceId: chat.promotedWorkspaceId ?? null }
     }
-    if (chat.status === 'promoting') throw new Error('保存状态未知，请勿重复提交')
+    if (chat.status === 'abandoned') throw new Error('该侧聊已放弃，请新建侧边聊天')
+    if (chat.status === 'child' && typeof chat.promotingRootId === 'string') return recoverPromotion(chat, payload)
+    if (chat.status === 'child' && typeof chat.phase === 'string') {
+      throw new Error('保存状态未确认；请使用重试恢复，避免重复 root')
+    }
+    if (chat.status === 'promoting') throw new Error('保存正在恢复，请稍后重试')
     let child = ctx.agents.get(chat.childId)
     if (child === undefined || child === null) {
       try {
@@ -539,41 +838,41 @@ export function apply(ctx) {
       }
     }
     if (child.status === 'running') throw new Error('侧聊仍在生成，稍后再保存')
+    if (!await firstQuestionPresent(chat)) throw new Error('首问未确认，不能创建保存 root')
     const events = await readEvents(chat.childId)
     if (events.length === 0) throw new Error('侧聊历史不可读')
-    if (child.status === 'running') throw new Error('侧聊仍在生成，稍后再保存')
-
-    let workspace
-    try {
-      workspace = await resolvePromotionWorkspace(chat, payload)
-    } catch (error) {
-      throw new Error(error?.message ?? error)
-    }
-
+    const workspace = await resolvePromotionWorkspace(chat, payload)
     const last = events[events.length - 1]
     const titled = events.map(event => event?.type === 'session/title'
       ? { ...event, data: { ...event.data, title: chat.title } }
       : event)
     const seed = [...titled, { type: 'session/end-seed', seq: last.seq + 1, time: last.time, data: { inherited: true } }]
     const newRootId = randomUUID()
-    chat.status = 'promoting'
-    chat.promotingRootId = newRootId
-    chat.promotingWorkspaceId = workspace.id
-    delete chat.policySet
+    await commit(draft => {
+      const current = findIn(draft, chat.sidechatId)
+      if (current === undefined) throw new Error('侧聊不存在')
+      current.status = 'promoting'
+      current.promotingRootId = newRootId
+      current.promotingWorkspaceId = workspace.id
+      current.phase = 'reserved'
+      delete current.policySet
+      delete current.policyHost
+      delete current.promotedSessionId
+      delete current.promotedWorkspaceId
+      delete current.error
+      delete current.needsUser
+    })
+    let policySet = false
+    let phaseStarted = false
     try {
-      await save()
-    } catch (error) {
-      chat.status = 'child'
-      delete chat.promotingRootId
-      delete chat.promotingWorkspaceId
-      delete chat.policySet
-      throw error
-    }
-
-    let rootHandle
-    try {
+      await commit(draft => {
+        const current = findIn(draft, chat.sidechatId)
+        if (current === undefined) throw new Error('侧聊不存在')
+        current.phase = 'creating-root'
+      })
+      phaseStarted = true
       const selection = ctx.agentDefaultModel.currentSelection()
-      rootHandle = await ctx.agents.create({
+      const rootHandle = await ctx.agents.create({
         sessionId: newRootId,
         seed,
         inheritedEventCount: last.seq + 1,
@@ -587,185 +886,106 @@ export function apply(ctx) {
         }),
       })
       const parent = ctx.agents.get(chat.parentSessionId)
-      const policy = parent === undefined ? 'ask' : ctx.approval.effectivePolicy(parent.session)
-      ctx.approval.setPolicy(rootHandle.agent, policy)
-      chat.policySet = true
-      chat.policyHost = hostId
+      if (parent !== undefined) {
+        ctx.approval.setPolicy(rootHandle.agent, ctx.approval.effectivePolicy(parent.session))
+        policySet = true
+      }
+      if (!workspace.sessionIds.includes(newRootId)) await workspace.attachSession(newRootId)
     } catch (error) {
-      chat.status = 'child'
-      chat.error = '保存 root 失败，再次保存会复用原 root：' + (error?.message ?? error)
-      await save().catch(() => {})
-      throw new Error(chat.error)
+      await commit(draft => {
+        const current = findIn(draft, chat.sidechatId)
+        if (current === undefined) return
+        if (!phaseStarted) {
+          current.status = 'child'
+          delete current.promotingRootId
+          delete current.policySet
+          delete current.policyHost
+          delete current.phase
+          current.error = '保存预留失败，未调用宿主；请重试保存'
+          return current
+        }
+        current.status = 'child'
+        current.error = '保存已发起但未确认，再次保存会复用原 root：' + (error?.message ?? error)
+        current.needsUser = true
+        if (policySet) {
+          current.policySet = true
+          current.policyHost = hostId
+        }
+      }).catch(() => {})
+      throw new Error('保存未完成，再次保存会复用原 root')
     }
-    try {
-      await workspace.attachSession(newRootId)
-    } catch (error) {
-      chat.status = 'child'
-      chat.error = '已创建 root 但附挂 Workspace 失败，再次保存会复用原 root：' + (error?.message ?? error)
-      await save().catch(() => {})
-      throw new Error(chat.error)
-    }
-    chat.status = 'promoted'
-    chat.promotedSessionId = newRootId
-    chat.promotedWorkspaceId = workspace.id
-    delete chat.promotingRootId
-    delete chat.promotingWorkspaceId
-    try {
-      await save()
-    } catch (error) {
-      chat.status = 'child'
-      chat.promotingRootId = newRootId
-      chat.promotingWorkspaceId = workspace.id
-      delete chat.promotedSessionId
-      delete chat.promotedWorkspaceId
-      chat.error = '附挂已成功但索引写入失败，再次保存会复用原 root：' + (error?.message ?? error)
-      throw new Error(chat.error)
-    }
+    await commit(draft => {
+      const current = findIn(draft, chat.sidechatId)
+      if (current === undefined) throw new Error('侧聊不存在')
+      current.status = 'promoted'
+      current.promotedSessionId = newRootId
+      current.promotedWorkspaceId = workspace.id
+      delete current.phase
+      if (policySet) {
+        current.policySet = true
+        current.policyHost = hostId
+      }
+      delete current.promotingRootId
+      delete current.promotingWorkspaceId
+      delete current.error
+      delete current.needsUser
+    })
     return { promotedSessionId: newRootId, workspaceId: workspace.id }
   }
-  const promote = payload => {
-    const run = promoteQueue.then(async () => {
-      const chat = find(payload?.sidechatId)
-      if (chat?.status === 'promoting') {
-        const before = snapshotRecovery(chat)
-        const changed = await reconcileChat(chat, payload)
-        if (changed) {
-          try {
-            await save()
-          } catch (error) {
-            restoreRecovery(chat, before)
-            throw error
-          }
-        }
-      }
-      return promoteInner(payload)
-    })
-    promoteQueue = run.catch(() => {})
-    return run
-  }
 
-  const sessionState = async sessionId => {
-    try {
-      const events = eventsOf(await ctx.sessionQuery.readSession(sessionId))
-      return events.length > 0 ? 'exists' : 'unknown'
-    } catch (error) {
-      if (error?.code === 'SESSION_QUERY_SESSION_NOT_FOUND') return 'unknown'
-      return 'error'
-    }
-  }
-  const reconcileChat = async (chat, options = {}) => {
-    if (chat.status === 'creating') {
-      const childState = await sessionState(chat.childId)
-      if (childState === 'error' || childState === 'unknown') {
-        chat.error = '创建状态暂时无法确认，单条重试即可，不影响其他侧聊'
-        return true
+  const promote = payload => enqueue(payload?.sidechatId, async () => {
+    const chat = find(payload?.sidechatId)
+    if (chat?.status === 'promoting') {
+      await reconcileChat(chat.sidechatId, { ...payload, allowAttach: true })
+      const current = find(chat.sidechatId)
+      if (current?.status === 'promoted') {
+        return { promotedSessionId: current.promotedSessionId, workspaceId: current.promotedWorkspaceId ?? null }
       }
-      if (childState === 'exists') {
-        chat.status = 'child'
-        delete chat.error
-      } else {
-        chat.status = 'create-failed'
-        chat.error = '创建未完成'
+      if (current === undefined || current.status === 'abandoned') throw new Error('侧聊已不可恢复，请新建')
+      if (current.status === 'child' && typeof current.promotingRootId === 'string') {
+        throw new Error(current.error ?? '保存恢复失败，请再次点击保存')
       }
-      return true
+      if (current.status === 'promoting') throw new Error(current.error ?? '保存状态未确认，请稍后重试')
     }
-    if (chat.status !== 'promoting') return false
-    const rootId = chat.promotingRootId
-    if (typeof rootId !== 'string') {
-      chat.status = 'child'
-      delete chat.promotingRootId
-      delete chat.promotingWorkspaceId
-      delete chat.policySet
-      return true
-    }
-    const rootState = await sessionState(rootId)
-    if (rootState === 'error') {
-      chat.error = '保存状态读取失败，单条重试即可，不影响其他侧聊'
-      return true
-    }
-    if (rootState === 'missing') {
-      chat.error = '原 root 可能不存在；为避免重复 root，请先确认后再重试'
-      return true
-    }
-    const remembered = typeof chat.promotingWorkspaceId === 'string'
-      ? ctx.workspaceRegistry.get(chat.promotingWorkspaceId)
-      : undefined
-    const explicit = typeof options.workspaceId === 'string'
-      ? ctx.workspaceRegistry.get(options.workspaceId)
-      : undefined
-    const candidates = [remembered, explicit, ...ctx.workspaceRegistry.list()]
-      .filter(workspace => workspace !== undefined)
-    const workspace = candidates.find(item => item.sessionIds.includes(rootId)) ?? remembered ?? explicit
-    if (rootState === 'unknown' && (workspace === undefined || !workspace.sessionIds.includes(rootId))) {
-      chat.error = '暂时无法确认原 root 是否存在；为避免重复 root，单条重试'
-      return true
-    }
-    if (workspace !== undefined) {
-      try {
-        await ensureRootPolicy(chat, rootId)
-        if (!workspace.sessionIds.includes(rootId)) await workspace.attachSession(rootId)
-        chat.promotingWorkspaceId = workspace.id
-      } catch (error) {
-        chat.status = 'child'
-        chat.error = '保存恢复失败，再次保存会复用原 root：' + (error?.message ?? error)
-        return true
-      }
-      chat.status = 'promoted'
-      chat.promotedSessionId = rootId
-      chat.promotedWorkspaceId = workspace.id
-      delete chat.promotingRootId
-      delete chat.promotingWorkspaceId
-      delete chat.error
-      return true
-    }
-    chat.status = 'child'
-    chat.error = '保存未完成，原 Workspace 不可用；再次保存可指定新 Workspace 并复用原 root'
-    return true
-  }
+    return promoteInner(payload)
+  })
 
-  const reconcile = async () => {
-    if (lockError !== undefined || indexError !== undefined) return
-    let changed = false
-    const snapshots = state.chats.map(chat => [chat, snapshotRecovery(chat)])
-    for (const chat of state.chats) {
-      try {
-        if (await reconcileChat(chat)) changed = true
-      } catch (error) {
-        chat.error = '对账失败，单条重试即可：' + (error?.message ?? error)
-        changed = true
+  const retry = payload => enqueue(payload?.sidechatId, async () => {
+    let chat = find(payload?.sidechatId)
+    if (chat === undefined) throw new Error('侧聊不存在')
+    if (chat.status === 'creating') await reconcileChat(chat.sidechatId)
+    chat = find(payload?.sidechatId)
+    if (chat === undefined) throw new Error('侧聊不存在')
+    if (chat.status === 'promoting') {
+      await reconcileChat(chat.sidechatId, { ...payload, allowAttach: true })
+      chat = find(payload?.sidechatId)
+      if (chat?.status === 'child' && typeof chat.promotingRootId === 'string') {
+        throw new Error(chat.error ?? '保存恢复失败，请再次点击重试')
       }
     }
-    if (changed) {
-      try {
-        await save()
-      } catch (error) {
-        for (const [chat, before] of snapshots) restoreRecovery(chat, before)
-        reconcileError = error
-      }
-    }
-  }
-  const retry = payload => {
-    const run = promoteQueue.then(async () => {
-      try { await createQueue } catch {}
-      const chat = find(payload?.sidechatId)
-      if (chat === undefined) throw new Error('侧聊不存在')
-      if (chat.status === 'child' && typeof chat.promotingRootId === 'string') return promoteInner(payload)
-      const before = snapshotRecovery(chat)
-      const changed = await reconcileChat(chat, payload)
-      if (changed) {
-        try {
-          await save()
-        } catch (error) {
-          restoreRecovery(chat, before)
-          throw error
-        }
-      }
-      return { chat }
+    if (chat !== undefined && chat.status === 'child' && typeof chat.promotingRootId === 'string') return promoteInner(payload)
+    return { chat }
+  })
+
+  const abandon = payload => enqueue(payload?.sidechatId, async () => {
+    const chat = find(payload?.sidechatId)
+    if (chat === undefined) return { chat: null, abandoned: false }
+    await commit(draft => {
+      const current = findIn(draft, chat.sidechatId)
+      if (current === undefined) return
+      current.status = 'abandoned'
+      current.abandonedAt = Date.now()
+      current.error = '用户已放弃本次恢复'
+      delete current.needsUser
     })
-    promoteQueue = run.catch(() => {})
-    return run
+    return { chat: find(chat.sidechatId), abandoned: true }
+  })
+
+  const track = promise => {
+    active.add(promise)
+    promise.finally(() => active.delete(promise)).catch(() => {})
+    return promise
   }
-  const ready = loaded.then(reconcile)
 
   const dispatch = async (method, payload) => {
     if (closing) throw new Error('侧聊 Host 正在关闭')
@@ -773,12 +993,18 @@ export function apply(ctx) {
     if (lockError !== undefined) throw new Error('侧聊索引锁不可用：' + (lockError?.message ?? lockError))
     if (indexError !== undefined) throw new Error('侧聊索引不可读，已停止读写以避免覆盖：' + (indexError?.message ?? indexError))
     switch (method) {
-      case 'create': return create(payload)
-      case 'deliver': return deliver(payload)
-      case 'promote': return promote(payload)
-      case 'retry': return retry(payload)
+      case 'create': return track(create(payload))
+      case 'deliver': return track(deliver(payload))
+      case 'promote': return track(promote(payload))
+      case 'retry': return track(retry(payload))
+      case 'abandon': return track(abandon(payload))
+      case 'model': return ctx.agentDefaultModel.currentSelection() ?? null
       case 'list': return { chats: state.chats }
-      case 'health': return { ok: reconcileError === undefined, profile, reconcileError: reconcileError === undefined ? null : String(reconcileError?.message ?? reconcileError) }
+      case 'health': return {
+        ok: reconcileError === undefined,
+        profile,
+        reconcileError: reconcileError === undefined ? null : String(reconcileError?.message ?? reconcileError),
+      }
       default: throw new Error(`unknown sidechat method: ${method}`)
     }
   }
@@ -798,15 +1024,15 @@ export function apply(ctx) {
     if (closing) return
     closing = true
     const flush = async () => {
+      try { activeWriteController?.abort() } catch {}
       try { await ready } catch {}
-      try { await createQueue } catch {}
-      try { await promoteQueue } catch {}
-      try { await writeChain } catch {}
-      if (loadedOnce && lockHeld && lockError === undefined && indexError === undefined) {
-        try { await save(true) } catch {}
-      }
+      try { await reconcilePromise } catch {}
+      try { await Promise.allSettled(reconcileTasks) } catch {}
+      try { await Promise.allSettled([...active]) } catch {}
+      try { await Promise.allSettled([...operationQueues.values()]) } catch {}
+      try { await writeQueue } catch {}
     }
     return flush().finally(() => releaseLock())
-  }, 'sidechat: flush index and lock')
+  }, 'sidechat: drain writes and lock')
   ctx.logger?.info?.(`sidechat host ready: ${indexPath}`)
 }

@@ -51,6 +51,15 @@ window.__ModuleLoader__.load({
     let currentCtx = null
 
     const uuid = () => crypto.randomUUID()
+    const deliveryId = (sidechatId, text) => {
+      let hash = 2166136261
+      const input = sidechatId + '\u0000' + text
+      for (let index = 0; index < input.length; index += 1) {
+        hash ^= input.charCodeAt(index)
+        hash = Math.imul(hash, 16777619)
+      }
+      return 'sel-' + (hash >>> 0).toString(16)
+    }
 
     const styles = {
       menu: {
@@ -110,6 +119,21 @@ window.__ModuleLoader__.load({
         display: 'flex', alignItems: 'center', justifyContent: 'center',
         border: '1px solid var(--dsw-alias-border-l3)', background: 'transparent',
         color: 'var(--dsw-alias-label-secondary)', fontSize: 17, lineHeight: 1,
+      },
+      sendIcon: {
+        width: 32, height: 32, flex: 'none', borderRadius: 8, border: 0, cursor: 'pointer',
+        display: 'flex', alignItems: 'center', justifyContent: 'center',
+        background: '#3b6ef6', color: '#fff',
+      },
+      sendIconDisabled: {
+        width: 32, height: 32, flex: 'none', borderRadius: 8, border: 0, cursor: 'not-allowed',
+        display: 'flex', alignItems: 'center', justifyContent: 'center',
+        background: '#2c2c2c', color: '#777',
+      },
+      modelBadge: {
+        fontSize: 11, lineHeight: 1.3, color: '#b8b8b2', whiteSpace: 'nowrap',
+        padding: '4px 7px', borderRadius: 6, background: '#2a2a2a',
+        overflow: 'hidden', textOverflow: 'ellipsis', maxWidth: 190,
       },
       error: { color: 'var(--dsw-alias-label-danger, #ad2b2b)', fontSize: 12, whiteSpace: 'pre-wrap' },
       iconButton: {
@@ -222,7 +246,13 @@ window.__ModuleLoader__.load({
     }
 
     function openChild(childId, parentSessionId, sidechatId) {
-      currentCtx.sidebarRight.openResource(childAddress(childId, parentSessionId, sidechatId), { kind: 'sidechat' })
+      const address = childAddress(childId, parentSessionId, sidechatId)
+      const sidebar = currentCtx.sidebarRight
+      if (typeof sidebar.openResourceIn === 'function') {
+        sidebar.openResourceIn(parentSessionId, address, { kind: 'sidechat' })
+      } else {
+        sidebar.openResource(address, { kind: 'sidechat' })
+      }
     }
 
     function insertDraft(parentSessionId, text) {
@@ -264,13 +294,13 @@ window.__ModuleLoader__.load({
           h('span', { style: styles.menuDivider, 'aria-hidden': 'true' }),
           menuButton('回传主会话', () => {
             props.clearSelection(); props.dismiss()
-            void rpc('deliver', { sidechatId: child.sidechatId, text, messageId: uuid() })
+            void rpc('deliver', { sidechatId: child.sidechatId, text, messageId: deliveryId(child.sidechatId, text) })
               .then(result => {
-                window.alert(result?.status === 'accepted'
-                  ? '已发送到主会话'
+                window.alert(result?.status === 'queued' || result?.status === 'accepted'
+                  ? '已加入回传队列，状态待确认；主会话确认落盘前不会显示“已发送”'
                   : '回传状态未知，请检查主会话，避免重复发送')
               })
-              .catch(error => { window.alert('回传失败：' + (error?.message ?? error)) })
+              .catch(error => { window.alert('回传状态未知，请检查主会话，避免重复发送；再次点击同一选区会复用同一操作 ID。' + (error?.message ?? error)) })
           }),
         )
       }
@@ -285,7 +315,6 @@ window.__ModuleLoader__.load({
     }
 
     function OpenButton(props) {
-      const session = props.useSession(value => value)
       React.useEffect(() => {
         const inputActions = props.inputActions
         if (inputActions === undefined || typeof inputActions?.insertQuote !== 'function') return undefined
@@ -305,13 +334,7 @@ window.__ModuleLoader__.load({
         draftListeners.add(apply)
         return () => { draftListeners.delete(apply) }
       }, [props.sessionId, props.inputActions])
-      if (session?.blank === true || (session?.awaitingFirstTurn === true && session?.running !== true)) return null
-      const linked = childParents.get(props.sessionId)
-      const sourceSessionId = linked?.parentSessionId ?? props.sessionId
-      return h('button', {
-        type: 'button', title: '打开侧聊', style: styles.iconButton,
-        onClick: () => openDraft(sourceSessionId, '', 'recent'),
-      }, '侧聊')
+      return null
     }
 
     function DraftShell({ draft, onClose }) {
@@ -319,6 +342,16 @@ window.__ModuleLoader__.load({
       const [busy, setBusy] = useState(false)
       const [error, setError] = useState('')
       const [hasText, setHasText] = useState(String(draft.question ?? '').trim() !== '')
+      const [model, setModel] = useState(null)
+      const [createdChild, setCreatedChild] = useState(draft.createdChild ?? null)
+      React.useEffect(() => {
+        let live = true
+        rpc('model').then(value => { if (live) setModel(value) }).catch(() => {})
+        return () => { live = false }
+      }, [])
+      const modelLabel = model === null
+        ? ''
+        : [model.model, model.reasoningEffort].filter(value => typeof value === 'string' && value !== '').join(' · ')
       const submit = async () => {
         const question = String(questionRef.current?.value ?? '').trim()
         if (busy || question === '') return
@@ -338,10 +371,15 @@ window.__ModuleLoader__.load({
           })
           childTitles.set(result.childId, draft.title ?? question.slice(0, 40))
           persistChildTitles()
-          drafts.delete(draft.sidechatId)
+          const created = {
+            childId: result.childId,
+            parentSessionId: result.parentSessionId,
+            sidechatId: result.sidechatId,
+          }
+          draft.createdChild = created
           persistDrafts()
-          openChild(result.childId, result.parentSessionId, result.sidechatId)
-          try { onClose?.() } catch {}
+          setCreatedChild(created)
+          setError('')
         } catch (failure) {
           setError(String(failure?.message ?? failure))
         } finally {
@@ -354,13 +392,31 @@ window.__ModuleLoader__.load({
           const result = await rpc('retry', { sidechatId: draft.sidechatId })
           const chat = result?.chat
           if (chat !== undefined && typeof chat.childId === 'string' && typeof chat.parentSessionId === 'string' && chat.status === 'child') {
+            const currentQuestion = String(questionRef.current?.value ?? '').trim()
+            if (typeof chat.question !== 'string' || chat.question !== currentQuestion) {
+              const created = {
+                childId: chat.childId,
+                parentSessionId: chat.parentSessionId,
+                sidechatId: chat.sidechatId,
+              }
+              draft.createdChild = created
+              persistDrafts()
+              setCreatedChild(created)
+              setError('该草稿已按旧问题创建；可打开旧侧聊，或关闭草稿后新建。当前问题未发送。')
+              return
+            }
             childParents.set(chat.childId, { sidechatId: chat.sidechatId, parentSessionId: chat.parentSessionId })
             childTitles.set(chat.childId, chat.title ?? draft.title ?? '侧边聊天')
             persistChildTitles()
-            drafts.delete(draft.sidechatId)
+            const created = {
+              childId: chat.childId,
+              parentSessionId: chat.parentSessionId,
+              sidechatId: chat.sidechatId,
+            }
+            draft.createdChild = created
             persistDrafts()
-            openChild(chat.childId, chat.parentSessionId, chat.sidechatId)
-            try { onClose?.() } catch {}
+            setCreatedChild(created)
+            setError('')
             return
           }
           if (chat?.status === 'promoted' || typeof result?.promotedSessionId === 'string') {
@@ -378,6 +434,54 @@ window.__ModuleLoader__.load({
           setBusy(false)
         }
       }
+      const abandonDraft = async () => {
+        const currentQuestion = String(questionRef.current?.value ?? draft.question ?? '')
+        setBusy(true); setError('')
+        try {
+          await rpc('abandon', { sidechatId: draft.sidechatId })
+          const sourceSessionId = draft.sourceSessionId
+          const quote = draft.quote
+          const nextId = openDraft(sourceSessionId, quote, 'recent')
+          const next = drafts.get(nextId)
+          if (next !== undefined) {
+            next.question = currentQuestion
+            persistDrafts()
+          }
+          drafts.delete(draft.sidechatId)
+          persistDrafts()
+          try { onClose?.() } catch {}
+        } catch (failure) {
+          setError(String(failure?.message ?? failure))
+        } finally {
+          setBusy(false)
+        }
+      }
+      const closeCreated = () => {
+        drafts.delete(draft.sidechatId)
+        persistDrafts()
+        try { onClose?.() } catch {}
+      }
+      const openCreated = () => {
+        try {
+          openChild(createdChild.childId, createdChild.parentSessionId, createdChild.sidechatId)
+          setError('已请求打开侧聊；若没出现，请切回来源主会话后再点“打开侧聊”。')
+        } catch (openError) {
+          setError('无法打开右侧栏；草稿已保留。' + (openError?.message ?? openError))
+        }
+      }
+      if (createdChild !== null) {
+        return h('div', { style: styles.draftChat },
+          h('div', { style: styles.draftBody },
+            h('div', { style: styles.draftEmpty }, '侧聊已创建'),
+            h('div', { style: styles.quote }, 'child ' + createdChild.childId.slice(0, 8)),
+            error === '' ? null : h('div', { style: styles.error }, error),
+          ),
+          h('div', { style: styles.draftFooter },
+            h('button', { type: 'button', style: styles.send, onClick: openCreated }, '打开侧聊'),
+            h('button', { type: 'button', style: styles.toolbarButton, onClick: closeCreated }, '关闭草稿'),
+          ),
+        )
+      }
       return h('div', { style: styles.draftChat },
         h('div', { style: styles.draftBody },
           h('div', { style: styles.draftEmpty },
@@ -386,6 +490,7 @@ window.__ModuleLoader__.load({
           error === '' ? null : h('div', { style: { display: 'flex', alignItems: 'flex-start', gap: 8, flexWrap: 'wrap' } },
             h('div', { style: styles.error }, error),
             h('button', { type: 'button', style: styles.toolbarButton, disabled: busy, onClick: () => void retryDraft() }, '重试恢复'),
+            h('button', { type: 'button', style: styles.toolbarButton, disabled: busy, onClick: () => void abandonDraft() }, '放弃并新建'),
           ),
         ),
         h('div', { style: styles.draftComposer },
@@ -393,6 +498,7 @@ window.__ModuleLoader__.load({
             ref: questionRef,
             style: styles.draftInput,
             defaultValue: draft.question ?? '',
+            disabled: busy,
             autoFocus: true,
             placeholder: '基于左侧主会话提问',
             onInput: event => {
@@ -408,13 +514,19 @@ window.__ModuleLoader__.load({
             h('button', {
               type: 'button', title: '新建侧边聊天', 'aria-label': '新建侧边聊天',
               style: styles.plusButton,
-              onClick: () => openDraft(draft.sourceSessionId, '', 'recent'),
+              onPointerDown: event => { event.preventDefault(); event.stopPropagation() },
+              onClick: event => { event.preventDefault(); event.stopPropagation(); openDraft(draft.sourceSessionId, '', 'recent') },
             }, '+'),
             h('span', { style: { flex: 1 } }),
+            modelLabel === '' ? null : h('span', { style: styles.modelBadge, title: '模型在创建时固定' }, modelLabel),
             h('button', {
-              type: 'button', style: { ...styles.send, opacity: busy || !hasText ? .45 : 1 },
+              type: 'button', 'aria-label': '发送', title: '发送',
+              style: busy || !hasText ? styles.sendIconDisabled : styles.sendIcon,
               disabled: busy || !hasText, onClick: () => void submit(),
-            }, busy ? '创建中…' : '发送'),
+            }, busy ? h('span', { style: { fontSize: 12 } }, '…') : h('svg', {
+              width: 16, height: 16, viewBox: '0 0 24 24', fill: 'none',
+              stroke: 'currentColor', strokeWidth: 2, strokeLinecap: 'round', strokeLinejoin: 'round',
+            }, h('path', { d: 'M12 19V5M6 11l6-6 6 6' }))),
           ),
         ),
       )
@@ -429,6 +541,24 @@ window.__ModuleLoader__.load({
           || text === '收起侧边栏' || text === 'collapse sidebar'
       })
       target?.click()
+    }
+
+    function SidechatTabTitle({ useTabInfo, useSessions }) {
+      const info = useTabInfo()
+      const parsed = parseAddress(info.tab.contentId)
+      const sessionTitle = useSessions(state => parsed?.kind === 'child' ? state.byId[parsed.childId]?.title : undefined)
+      const title = typeof sessionTitle === 'string' && sessionTitle.trim() !== '' ? sessionTitle : info.tab.title
+      return h(React.Fragment, null,
+        h('span', { style: { display: 'inline-flex', alignItems: 'center', marginRight: 6, flex: 'none', verticalAlign: 'middle' }, 'aria-hidden': 'true' },
+          h('svg', { width: 14, height: 14, viewBox: '0 0 24 24', fill: 'none', stroke: 'currentColor', strokeWidth: 1.8, strokeLinecap: 'round', strokeLinejoin: 'round' },
+            h('path', { d: 'M4 5.5h16v10.5H9l-5 4V5.5z' }),
+            h('circle', { cx: 9, cy: 10.8, r: 1, fill: 'currentColor', stroke: 'none' }),
+            h('circle', { cx: 12, cy: 10.8, r: 1, fill: 'currentColor', stroke: 'none' }),
+            h('circle', { cx: 15, cy: 10.8, r: 1, fill: 'currentColor', stroke: 'none' }),
+          ),
+        ),
+        h('span', { style: { overflow: 'hidden', textOverflow: 'ellipsis', whiteSpace: 'nowrap', verticalAlign: 'middle' } }, title),
+      )
     }
 
     function SidechatGuideEntry(props) {
@@ -477,7 +607,7 @@ window.__ModuleLoader__.load({
       }
       return h(React.Fragment, null,
         h('div', { style: styles.toolbar },
-          h('button', { type: 'button', style: styles.toolbarButton, title: '新建侧边聊天', 'aria-label': '新建侧边聊天', onClick: () => openDraft(value.parentId, '', 'recent') }, '+'),
+          h('button', { type: 'button', style: styles.toolbarButton, title: '新建侧边聊天', 'aria-label': '新建侧边聊天', onPointerDown: event => event.stopPropagation(), onClick: event => { event.stopPropagation(); openDraft(value.parentId, '', 'recent') } }, '+'),
           h('span', { style: { flex: 1, minWidth: 0, overflow: 'hidden', textOverflow: 'ellipsis', whiteSpace: 'nowrap' } }, '侧聊'),
           h('button', { type: 'button', style: styles.toolbarButton, onClick: collapseRightSidebar }, '收起'),
           h('button', { type: 'button', style: styles.toolbarButton, disabled: busy, onClick: () => void promote() }, '保存到来源'),
@@ -588,7 +718,9 @@ window.__ModuleLoader__.load({
           if (parsed === undefined) return '侧边聊天'
           if (parsed.kind === 'draft') return drafts.get(parsed.sidechatId)?.title ?? '侧边聊天'
           const child = ctx.sessions.list.getSnapshot().byId[parsed.childId]
-          return childTitles.get(parsed.childId) ?? child?.title?.slice(0, 24) ?? '侧边聊天'
+          const sessionTitle = typeof child?.title === 'string' ? child.title.trim() : ''
+          if (sessionTitle !== '') return sessionTitle
+          return childTitles.get(parsed.childId) ?? '侧边聊天'
         },
       }), 'sidechat: tab type')
 
@@ -602,6 +734,11 @@ window.__ModuleLoader__.load({
         name: 'sidebar.right.tab.guide.entry',
         key: 'dsh-sidechat',
       }, SidechatGuideEntry)), 'sidechat: guide entry')
+
+      ctx.effect(() => ctx.slots.inject('sidebar.right.pane.tab.title', () => ctx.slots.register({
+        name: 'sidebar.right.pane.tab.title',
+        key: 'dsh-sidechat',
+      }, SidechatTabTitle)), 'sidechat: tab title')
 
       ctx.effect(() => ctx.slots.inject('sidechat.chat.conversation', () => ctx.slots.register({
         name: 'sidechat.chat.conversation',
@@ -632,13 +769,7 @@ window.__ModuleLoader__.load({
         name: 'conversation.input.left',
         id: 'sidechat-open',
         order: 100,
-      }, OpenButton)), 'sidechat: composer entry')
-
-      ctx.effect(() => ctx.slots.inject('conversation.session.header.actions', () => ctx.slots.register({
-        name: 'conversation.session.header.actions',
-        id: 'sidechat-open',
-        order: 30,
-      }, OpenButton)), 'sidechat: header entry')
+      }, OpenButton)), 'sidechat: composer bridge')
 
       void rpc('list').then(value => {
         for (const chat of value?.chats ?? []) {

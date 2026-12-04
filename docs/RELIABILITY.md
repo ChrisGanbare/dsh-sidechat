@@ -1,0 +1,63 @@
+# Sidechat reliability contract (A-practical)
+
+This document defines what `dsh-sidechat` guarantees on Windows Desktop DSH 0.2.2-rc.5, and what it deliberately does **not** guarantee. It is the acceptance scope for review and release.
+
+## Product rule
+
+When an external action (child creation, root creation, workspace attachment) has been started but its outcome is unknown, the plugin stops and asks the user. It does not automatically create another child, create another root, or delete a draft.
+
+"Reserved" (`phase=reserved`) means the host has not been called yet, so the operation can be safely retried or discarded. "Started" (`phase=activating` / `phase=creating-root`) means the host call may have happened; only a user action may check it again.
+
+## Guarantees
+
+1. **No automatic duplicate child/root after an unknown state.** Startup reconciliation is read-only for external actions; it only adopts a child when the first user message exactly matches the recorded full prompt, and only confirms a root when `sessionQuery` proves the root exists. Otherwise the record stays `needsUser`.
+2. **No automatic Workspace creation or fallback attach.** If no Workspace proves the root, the plugin reports the situation; it does not attach to a different Workspace or create one.
+3. **Drafts are never deleted automatically.** Creating a child marks the draft as created; the user chooses “打开侧聊” or “关闭草稿”. On open failure the draft remains.
+4. **Delivery never claims durable success.** Because DSH exposes no durable receipt for a follow-up, every delivery returns `unknown` (including duplicates). The UI says the status is unknown; it does not claim “sent”.
+5. **A single bad record does not block list/health.** Startup reconciliation runs concurrently; `list` and `health` wait only for the index load, not for reconciliation. Each sidechat has its own operation queue.
+6. **All index mutations go through one commit queue.** A commit writes a temporary file atomically, then replaces the in-memory snapshot. A failed write leaves the previous memory and disk state unchanged.
+7. **Closing never releases the lock to a live writer.** After the Host begins closing, commits are rejected and the current temporary write is aborted. The lock is released only after the write queue, reconciliation tasks, and active operations have settled. If a host query or filesystem operation hangs, the old Host keeps the lock and the replacement waits/fails; the plugin chooses safety (no stale overwrite, no second child) over availability.
+
+## Explicit non-guarantees (accepted limits)
+
+These are **not** claimed and are outside the review scope:
+
+- **Operating-system or host-query hang.** If `mkdir`, `rename`, or a host query blocks indefinitely, the old Host keeps the index lock. A replacement Host may time out waiting for the lock; service availability is sacrificed to prevent a stale writer from overwriting the new index or creating a second child/root. This is the accepted trade-off of the A-practical contract.
+- **A `rename` already issued before closing.** Windows cannot cancel an in-flight rename from JavaScript. If it commits before the process releases the lock, it contains the last committed snapshot; it cannot introduce a second root or child by itself.
+- **Durable delivery receipt.** DSH does not provide one. The plugin therefore reports every delivery as `unknown` and never `accepted`/`queued`.
+- **Host session query hang.** A user-triggered check for that one sidechat can remain pending; other sidechats continue on their own queues, and shutdown refuses new commits and releases after bounded waits.
+- **Automatic recovery of an old record without a full prompt/question.** It is surfaced for the user; it is not adopted.
+
+## Fault-injection tests
+
+`tests/fault-injection.mjs` exercises the following without a running DSH:
+
+| Test | A rule |
+|---|---|
+| reserved create is not auto-started, then user create succeeds | reserved is safe; no duplicate |
+| activating unknown does not auto-create or adopt without first prompt | unknown → user only |
+| promote with unknown root does not create a second root | no duplicate root |
+| duplicate offline delivery returns unknown without followup | no duplicate/false success |
+| first delivery while source is offline returns unknown, not RPC error | offline is unknown, not failure |
+| promote does not attach to a different Workspace without explicit choice | no Workspace switching |
+| first user message must exactly match the prompt, including whitespace | no false adoption |
+| invalid records do not block list | single bad record isolation |
+| a hanging startup read does not block list | list/health isolation |
+
+Run:
+
+```powershell
+pnpm test
+```
+
+Expected: nine `PASS` lines and exit code 0. The test harness creates its own temporary DSH home; a read-only review sandbox cannot execute it, so the recorded run is the execution evidence.
+
+## Review scope
+
+A passing review means:
+
+- The guarantees above hold in code and in the fault-injection tests.
+- The explicit non-guarantees are documented and not treated as bugs.
+- No new product behavior is invented during review.
+
+A review that requires proving OS filesystem operations cannot hang is out of scope for this architecture and should be treated as a request for a different design, not a defect in this implementation.

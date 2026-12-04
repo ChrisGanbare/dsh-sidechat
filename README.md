@@ -66,14 +66,27 @@ child 使用官方 Conversation/Composer，可继续多轮。顶部窄条提供�
 
 关闭 tab 只释放引用，不 cancel child；索引在 `$DSH_HOME/sidechat/<profile>/index.json`。
 
+## 可靠性（A-实践版）
+
+- 当 child/root 创建或 Workspace 附挂已经发起、结果未知时，**不会自动重试**，也不会自动创建第二个 child/root；界面显示“待人工处理”，提供“重新检查/放弃并新建”。
+- `reserved`（确定尚未调用宿主）可以安全重做；`started`（已调用宿主）只接受用户显式重试。
+- 创建 child 成功后草稿**不会自动关闭**，需用户点“打开侧聊”或“关闭草稿”；打开失败时草稿保留。
+- 回传只报告 `unknown`：DSH 当前没有持久化回执，插件不显示“已发送”。同一操作 ID 不会重复入队。
+- `list`/`health` 不被单条启动对账阻塞；每条侧聊有独立操作队列。
+- 如果文件系统或宿主查询永久挂起，旧 Host 会保持索引锁，接替 Host 可能暂时无法服务；这是为避免旧写者覆盖新索引的显式安全取舍。
+
+完整保证、非保证和故障注入用例见 [docs/RELIABILITY.md](docs/RELIABILITY.md)。
+
 ## 设计
 
-- Host `index.js`：`/sidechat` RPC（create/list/deliver/promote/health）；`subagents.startActivation`（spawn/caller）；`agent.followup` 回传；`agents.create` + `workspace.attachSession` 保存；无插件级整轮 timeout。
+- Host `index.js`：`/sidechat` RPC（create/list/deliver/promote/retry/abandon/health）；`subagents.startActivation`（spawn/caller）；`agent.followup` 回传；`agents.create` + `workspace.attachSession` 保存；无插件级整轮 timeout。
 - Client `client.js`：ModuleLoader；`sidechat` resource（draft/child）；`sidebar.right.pane.tab`；`sidechat.chat.conversation` 本地 slot；`conversation.chat.text-interaction` 划词菜单；composer/header 入口；child 用官方 Conversation embedding。
 - 图标：`icon.svg`；locale：`locale/{en,zh}.json`。
 
 ## 已知限制
 
+- 回传状态只有 `unknown`；DSH 0.2.2-rc.5 没有持久化回执。
+- 文件系统 `mkdir`/`rename` 或宿主查询永久挂起时，旧 Host 会保持锁，接替 Host 可能无法及时启动；不进行不安全的锁接管。
 - child 模型创建时固定，无在线切模。
 - child 审批委派为 `never`；需要审批的工具会失败，应回主会话处理。
 - 冷恢复可能把 child 结果/诊断自动发回父会话（已实测）。
