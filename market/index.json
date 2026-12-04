@@ -32,6 +32,18 @@
       },
       "versions": [
         {
+          "version": "0.1.2",
+          "publishTimestamp": 1796358060,
+          "source": {
+            "type": "git",
+            "url": "https://github.com/ChrisGanbare/dsh-sidechat.git",
+            "commit": "50a328b7f83a2b7ae0617f62d252796953c75995"
+          },
+          "engines": {
+            "dsh": "0.2.2-rc.5"
+          }
+        },
+        {
           "version": "0.1.1",
           "publishTimestamp": 1796352936,
           "source": {
