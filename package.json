@@ -1,9 +1,9 @@
 {
   "name": "@local/dsh-sidechat",
-  "version": "0.2.1",
+  "version": "0.2.2",
   "private": true,
   "os": ["win32"],
-  "description": "Start a side chat, return findings to your main chat, or save it as a separate conversation.",
+  "description": "Follow up in a side chat, add findings to your main chat draft, or save a separate conversation.",
   "repository": { "type": "git", "url": "git+https://github.com/ChrisGanbare/dsh-sidechat.git" },
   "homepage": "https://github.com/ChrisGanbare/dsh-sidechat#readme",
   "keywords": ["dsh", "dsh-plugin", "sidechat", "deepseek-harness"],

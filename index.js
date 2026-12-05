@@ -44,6 +44,7 @@ export const inject = [
 const PROMPT_CONTEXT_MAX = 12000
 const PROMPT_MESSAGE_MAX = 4000
 const NATIVE_SETTLE_MS = 2000
+const NO_INDEX_CHANGE = Symbol('no sidechat index change')
 const FOLLOWUP_REFUSALS = new Set([
   'gateway/bad-request', 'gateway/cancelled',
   'subagent/not-resumable', 'subagent/unauthorized', 'subagent/delivery-unavailable',
@@ -502,6 +503,7 @@ export function apply(ctx) {
       if (!lockHeld) throw new Error('当前 Host 未持有侧聊索引锁')
       const draft = JSON.parse(JSON.stringify(state))
       const result = mutate(draft)
+      if (result === NO_INDEX_CHANGE) return
       await writeIndex(draft)
       state = draft
       reconcileError = undefined
@@ -1576,6 +1578,83 @@ export function apply(ctx) {
     promise.finally(() => active.delete(promise)).catch(() => {})
     return promise
   }
+
+  // The stock cascade returns its planned targets, including failed deletes.
+  // Only a cooperating deletion provider can supply an actual removal receipt.
+  const reconcileCascadeDeletion = async receipt => {
+    const isId = id => typeof id === 'string' && id.trim() !== ''
+    if (receipt !== undefined && (receipt?.version !== 1 || !isId(receipt.rootSessionId)
+      || !Array.isArray(receipt.removedSessionIds) || !receipt.removedSessionIds.every(isId))) return
+    const removed = new Set(receipt?.removedSessionIds)
+    const eligible = chat => chat !== undefined && ['child', 'promoted'].includes(chat.status) && !promotionPending(chat)
+    const sameRow = (current, known) => eligible(current) && current.status === known.status
+      && current.parentSessionId === known.parentSessionId && current.childId === known.childId
+      && current.createdAt === known.createdAt
+    const pendingOf = index => Array.isArray(index.pendingCascadeDeletes) ? index.pendingCascadeDeletes : []
+    const matches = (check, chat) => isId(check?.rootSessionId) && check.sidechatId === chat.sidechatId
+      && check.parentSessionId === chat.parentSessionId && check.childId === chat.childId
+      && check.createdAt === chat.createdAt
+
+    await ready
+    if (closing || lockError !== undefined || indexError !== undefined) return
+    const persistence = ctx.get('sessionPersistence')
+    if (typeof persistence?.stat !== 'function') return
+    const resident = id => isLive(id) || ctx.get('sessions')?.get(id) != null
+    const confirmed = new Map()
+    const checkNative = id => {
+      if (!confirmed.has(id)) {
+        confirmed.set(id, (async () => {
+          try {
+            if (nativeArchived(id) || await boundedNative(() => persistence.stat(id)) !== undefined) return 'retain'
+            if (resident(id)) return 'resident'
+            return await sourceStateOf(id) === 'missing' ? 'missing' : 'retain'
+          } catch {
+            return 'retain'
+          }
+        })())
+      }
+      return confirmed.get(id)
+    }
+
+    const tasks = state.chats.filter(chat => eligible(chat) && chat.parentSessionId !== chat.childId
+      && (receipt === undefined ? pendingOf(state).some(check => matches(check, chat))
+        : removed.has(chat.parentSessionId) && removed.has(chat.childId))).map(known => enqueue(known.sidechatId, async () => {
+      if (closing || !sameRow(find(known.sidechatId), known)) return
+      const ids = [known.parentSessionId, known.childId]
+      const results = await Promise.all(ids.map(checkNative))
+      if (closing || results.includes('retain')) return
+      await commit(draft => {
+        const current = findIn(draft, known.sidechatId)
+        if (!sameRow(current, known) || ids.some(nativeArchived)) return NO_INDEX_CHANGE
+        const pending = pendingOf(draft)
+        if (results.includes('resident') || ids.some(resident)) {
+          // A released log can still have a host-local agent. Preserve both
+          // the row and its exact proof until a cold Host can confirm absence.
+          if (receipt === undefined || pending.some(check => matches(check, current))) return NO_INDEX_CHANGE
+          const { sidechatId, parentSessionId, childId, createdAt } = current
+          draft.pendingCascadeDeletes = [...pending, {
+            rootSessionId: receipt.rootSessionId, sidechatId, parentSessionId, childId, createdAt,
+          }]
+          return
+        }
+        if (receipt === undefined && !pending.some(check => matches(check, current))) return NO_INDEX_CHANGE
+        draft.chats.splice(draft.chats.indexOf(current), 1)
+        const remaining = pending.filter(check => !matches(check, current))
+        if (remaining.length > 0) draft.pendingCascadeDeletes = remaining
+        else delete draft.pendingCascadeDeletes
+      })
+    }))
+    for (const result of await Promise.allSettled(tasks)) {
+      if (result.status === 'rejected') logFailure('cascade index reconciliation', result.reason)
+    }
+  }
+
+  const runCascadeCheck = receipt =>
+    track(reconcileCascadeDeletion(receipt)).catch(error => logFailure('cascade index reconciliation', error))
+  ctx.on('sidechat/cascade-delete-confirmed', receipt => {
+    if (receipt !== undefined) return runCascadeCheck(receipt)
+  })
+  void runCascadeCheck()
 
   const dispatch = async (method, payload) => {
     if (closing) throw new PublicError('侧聊正在关闭，记录会保留。请重新打开侧聊后再操作。')

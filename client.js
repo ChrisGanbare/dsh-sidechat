@@ -158,6 +158,10 @@ window.__ModuleLoader__.load({
         borderBottom: '1px solid var(--dsw-alias-border-l2, #d8d4ca)',
         color: 'var(--dsw-alias-label-secondary, #6b6b66)', fontSize: 12,
       },
+      toolbarAction: {
+        display: 'inline-flex', alignItems: 'center', flex: 'none', boxSizing: 'border-box',
+        fontFamily: 'inherit', lineHeight: 'inherit',
+      },
       toolbarButton: {
         border: '1px solid var(--dsw-alias-border-l2, #d8d4ca)', borderRadius: '7px',
         padding: '4px 8px', cursor: 'pointer', background: 'transparent',
@@ -263,6 +267,13 @@ window.__ModuleLoader__.load({
       },
       draftFooter: {
         display: 'flex', alignItems: 'center', gap: 8, flexWrap: 'wrap',
+      },
+      followupInput: {
+        boxSizing: 'border-box', width: '100%', minWidth: 0,
+        display: 'block', fieldSizing: 'content', minBlockSize: '2.5em', maxBlockSize: 'min(10em, 30dvh)',
+        margin: 0, padding: '3px', border: 0, resize: 'none', overflowY: 'auto',
+        background: 'transparent', color: 'var(--dsw-alias-label-primary, CanvasText)',
+        font: 'inherit', fontSize: 14, lineHeight: 1.5,
       },
     }
 
@@ -677,13 +688,11 @@ window.__ModuleLoader__.load({
       closeButton.focus()
     }
 
-    function DeliveryStatusButton({ sidechatId }) {
+    function useDeliveryAction(sidechatId) {
       const attempt = React.useSyncExternalStore(subscribeToDeliveries, () => latestDeliveries.get(sidechatId))
       if (attempt === undefined) return null
-      return h('button', {
-        type: 'button', style: styles.toolbarButton,
-        onClick: () => openDeliveryDialog(attempt),
-      }, `回传 · ${sendingDeliveries.has(sidechatId) ? '正在处理…' : deliveryLabels[attempt.status]}`)
+      const status = sendingDeliveries.has(sidechatId) ? '正在处理…' : deliveryLabels[attempt.status]
+      return { id: 'delivery', label: `回传 · ${status}`, onClick: () => openDeliveryDialog(attempt) }
     }
 
     function PendingDraftButton({ sessionId }) {
@@ -956,26 +965,98 @@ window.__ModuleLoader__.load({
       )
     }
 
-    function collapseRightSidebar() {
-      const sidebar = currentCtx.sidebarRight
-      if (sidebar.isExpanded()) sidebar.toggleExpanded()
+    const toolbarActionStyle = { ...styles.toolbarButton, ...styles.toolbarAction, justifyContent: 'center' }
+
+    function newSidechatAction(parentId, replaceTab) {
+      return {
+        id: 'new', label: newSidechatLabel,
+        onClick: () => openDraft(parentId, '', replaceTab === undefined ? undefined : { replaceTab }),
+      }
     }
 
-    function SidechatControls({ value, info, closeTab }) {
-      const parentId = value.sourceSessionId ?? value.parentId
-      const closeHint = value.kind === 'draft'
-        ? '有内容的草稿可从侧聊记录重开'
-        : value.kind === 'child' ? '可从侧聊记录重开当前侧聊' : '可从主会话头部重开侧聊记录'
-      return h('div', { style: styles.toolbar, role: 'group', 'aria-label': '侧聊标签操作' },
-        h('button', {
-          type: 'button', style: styles.toolbarButton,
-          onClick: () => openDraft(parentId, '', value.kind === 'history' ? { replaceTab: info.tab.id } : undefined),
-        }, newSidechatLabel),
-        info.panel?.isFloating ? null : h('button', {
-          type: 'button', style: styles.toolbarButton, title: '隐藏右侧栏，保留当前标签页',
-          onClick: collapseRightSidebar,
-        }, '收起右侧栏'),
-        h('button', { type: 'button', style: styles.toolbarButton, title: closeHint, onClick: closeTab }, '关闭标签页'),
+    function actionButton({ id, label, onClick, disabled }, beforeAction) {
+      return h('button', {
+        key: id, type: 'button', style: toolbarActionStyle, disabled,
+        onClick: event => onClick(beforeAction === undefined ? event.currentTarget : beforeAction()),
+      }, label)
+    }
+
+    function OverflowActions({ actions }) {
+      const details = React.useRef(null)
+      const trigger = React.useRef(null)
+      const closeAndFocus = () => {
+        details.current.open = false
+        trigger.current.focus()
+        return trigger.current
+      }
+      return h('details', {
+        ref: details,
+        style: { flex: 'none' },
+        onBlur: event => {
+          if (!event.currentTarget.contains(event.relatedTarget)) event.currentTarget.open = false
+        },
+        onKeyDown: event => {
+          if (event.key !== 'Escape' || !details.current.open) return
+          event.preventDefault()
+          event.stopPropagation()
+          closeAndFocus()
+        },
+      },
+        h('summary', { ref: trigger, style: { ...toolbarActionStyle, display: 'flex', listStyle: 'none' } }, '更多操作'),
+        h('div', {
+          style: {
+            position: 'absolute', insetInlineEnd: 10, top: 'calc(100% + 4px)', zIndex: 2,
+            ...styles.menu, boxSizing: 'border-box', width: 'max-content', maxWidth: 'calc(100% - 20px)',
+            maxHeight: 'min(16rem, 45dvh)', overflow: 'auto', alignItems: 'stretch', flexDirection: 'column', flexWrap: 'nowrap',
+          },
+        }, actions.map(action => actionButton(action, closeAndFocus))),
+      )
+    }
+
+    function SidechatActionRow({ actions, primaryCount = actions.length }) {
+      const row = React.useRef(null)
+      const widths = React.useRef(null)
+      const [inlineCount, setInlineCount] = useState(null)
+      const labelKey = actions.map(action => action.label).join('\0')
+      React.useLayoutEffect(() => {
+        const fit = () => {
+          const available = row.current?.getBoundingClientRect().width ?? 0
+          if (available === 0 || widths.current === null) return
+          const [more, ...items] = Array.from(widths.current.children, item => item.getBoundingClientRect().width)
+          const gap = 6
+          const required = (count, width) => count * width + Math.max(0, count - 1) * gap
+          if (required(items.length, Math.max(0, ...items)) <= available) {
+            setInlineCount(null)
+            return
+          }
+          let width = more
+          let count = 0
+          for (const item of items.slice(0, primaryCount)) {
+            width = Math.max(width, item)
+            if (required(count + 2, width) > available) break
+            count += 1
+          }
+          setInlineCount(count)
+        }
+        fit()
+        const observer = new ResizeObserver(fit)
+        observer.observe(row.current)
+        observer.observe(widths.current)
+        return () => observer.disconnect()
+      }, [labelKey, primaryCount])
+      const count = inlineCount === null ? actions.length : Math.min(inlineCount, actions.length)
+      return h('div', { className: 'dsh-sidechat-actions', style: { ...styles.toolbar, position: 'relative' }, role: 'group', 'aria-label': '侧聊操作' },
+        h('div', { ref: row, style: { width: '100%', minWidth: 0 } },
+          h('div', { style: { display: 'grid', width: 'max-content', maxWidth: '100%', gridAutoFlow: 'column', gridAutoColumns: '1fr', gap: 6 } },
+            ...actions.slice(0, count).map(action => actionButton(action)),
+            count < actions.length ? h(OverflowActions, { actions: actions.slice(count) }) : null,
+          ),
+        ),
+        h('div', { 'aria-hidden': 'true', style: { position: 'absolute', insetInlineStart: 0, inlineSize: 0, blockSize: 0, overflow: 'hidden', visibility: 'hidden' } },
+          h('div', { ref: widths, style: { display: 'flex', width: 'max-content' } },
+            h('span', { style: toolbarActionStyle }, '更多操作'), actions.map(action =>
+              h('span', { key: action.id, style: toolbarActionStyle }, action.label))),
+        ),
       )
     }
 
@@ -985,8 +1066,8 @@ window.__ModuleLoader__.load({
       const title = parsed?.kind === 'child'
         ? childTitles.get(parsed.childId) ?? '侧聊'
         : info.tab.title
-      return h(React.Fragment, null,
-        h('span', { style: { display: 'inline-flex', alignItems: 'center', marginRight: 6, flex: 'none', verticalAlign: 'middle' }, 'aria-hidden': 'true' },
+      return h('span', { style: { display: 'flex', alignItems: 'center', gap: 6, minWidth: 0, maxWidth: '100%' } },
+        h('span', { style: { display: 'inline-flex', flex: 'none' }, 'aria-hidden': 'true' },
           h('svg', { width: 14, height: 14, viewBox: '0 0 24 24', fill: 'none', stroke: 'currentColor', strokeWidth: 1.8, strokeLinecap: 'round', strokeLinejoin: 'round' },
             h('path', { d: 'M4 5.5h16v10.5H9l-5 4V5.5z' }),
             h('circle', { cx: 9, cy: 10.8, r: 1, fill: 'currentColor', stroke: 'none' }),
@@ -994,7 +1075,7 @@ window.__ModuleLoader__.load({
             h('circle', { cx: 15, cy: 10.8, r: 1, fill: 'currentColor', stroke: 'none' }),
           ),
         ),
-        h('span', { title, style: { overflow: 'hidden', textOverflow: 'ellipsis', whiteSpace: 'nowrap', verticalAlign: 'middle' } }, title),
+        h('span', { title, style: { minWidth: 0, overflow: 'hidden', textOverflow: 'ellipsis', whiteSpace: 'nowrap' } }, title),
       )
     }
 
@@ -1126,6 +1207,12 @@ window.__ModuleLoader__.load({
       return `前 ${snapshot.completedTurns} 个已完成轮次`
     }
 
+    function restoreActionFocus(trigger) {
+      window.requestAnimationFrame(() => {
+        if (trigger?.isConnected) trigger.focus({ preventScroll: true })
+      })
+    }
+
     function LifecycleConfirmation({ onClose, onConfirm }) {
       const dialog = React.useRef(null)
       const cancel = React.useRef(null)
@@ -1149,9 +1236,10 @@ window.__ModuleLoader__.load({
       )
     }
 
-    function LifecycleToolbar({ value, running = false, visible = true }) {
+    function useLifecycleActions(value, running, visible) {
       const state = useLifecycle(value.sidechatId)
       const [confirmEnd, setConfirmEnd] = useState(false)
+      const archiveTrigger = React.useRef(null)
       React.useEffect(() => {
         if (!visible) return
         void requestLifecycle(value)
@@ -1162,9 +1250,6 @@ window.__ModuleLoader__.load({
       const record = state?.record
       const changing = changingLifecycle(state)
       const available = record?.sourceState === 'active'
-      const action = (label, onClick, disabled = false) => h('button', {
-        type: 'button', style: styles.toolbarButton, onClick, disabled,
-      }, label)
       const confirm = () => {
         const current = lifecycles.get(value.sidechatId)?.record
         setConfirmEnd(false)
@@ -1188,22 +1273,32 @@ window.__ModuleLoader__.load({
       const status = busyLabel || [stateLabel, sourceMessage, lifecycleNextSteps[record?.lifecycle], outcome, state?.error]
         .filter(Boolean).join(' ')
       const showRecheck = !changing && (Boolean(state?.error) || isPending || Boolean(sourceMessage))
-      return h(React.Fragment, null,
-        h('div', { style: styles.toolbar, role: 'group', 'aria-label': '侧聊生命周期' },
-          status === '' ? null : h('span', { role: 'status', style: { overflowWrap: 'anywhere' } }, status),
-          isActive && running ? action('停止本轮', () => {
-            if (!Number.isSafeInteger(record.stopTurnSeq)) return
-            void requestLifecycle(value, 'stopTurn', { turnSeq: record.stopTurnSeq })
-          }, !Number.isSafeInteger(record.stopTurnSeq)) : null,
-          isActive ? action('结束并归档…', () => setConfirmEnd(true)) : null,
-          !changing && available && record?.lifecycle === 'ending'
-            ? action('继续结束并归档…', () => setConfirmEnd(true)) : null,
-          isArchived ? action('恢复侧聊', () => void requestLifecycle(value, 'restoreSidechat'), changing || !available) : null,
-          isArchived ? h('span', null, '归档记录会保留，本版本暂不支持永久删除') : null,
-          showRecheck ? action('核对状态', () => void requestLifecycle(value), Boolean(state?.pending)) : null,
-        ),
-        confirmEnd ? h(LifecycleConfirmation, { onClose: () => setConfirmEnd(false), onConfirm: confirm }) : null,
-      )
+      const endLabel = isActive ? '结束并归档' : !changing && available && record?.lifecycle === 'ending'
+        ? '继续结束并归档' : null
+      const actions = [
+        endLabel === null ? null : { id: 'archive', label: endLabel, onClick: trigger => {
+          archiveTrigger.current = trigger
+          setConfirmEnd(true)
+        } },
+        isActive && running ? {
+          id: 'stop', label: '停止本轮', disabled: !Number.isSafeInteger(record.stopTurnSeq),
+          onClick: () => {
+            if (Number.isSafeInteger(record.stopTurnSeq)) void requestLifecycle(value, 'stopTurn', { turnSeq: record.stopTurnSeq })
+          },
+        } : null,
+        isArchived ? { id: 'restore', label: '恢复侧聊', disabled: changing || !available,
+          onClick: () => void requestLifecycle(value, 'restoreSidechat') } : null,
+        showRecheck ? { id: 'recheck', label: '核对状态', disabled: Boolean(state?.pending),
+          onClick: () => void requestLifecycle(value) } : null,
+      ]
+      const retention = isArchived ? '归档会保留记录。侧聊插件暂不支持单独永久删除侧聊。' : ''
+      return {
+        writable: isActive, actions, notes: [status, retention],
+        confirmation: confirmEnd ? h(LifecycleConfirmation, { onClose: () => {
+          setConfirmEnd(false)
+          restoreActionFocus(archiveTrigger.current)
+        }, onConfirm: confirm }) : null,
+      }
     }
 
     function workspaceLabel(preview) {
@@ -1270,14 +1365,17 @@ window.__ModuleLoader__.load({
       )
     }
 
-    function ChildToolbar({ value }) {
-      const writable = lifecycleWritable(useLifecycle(value.sidechatId))
+    function ChildToolbar({ value, running = false, visible, resultsAvailable = true }) {
+      const lifecycle = useLifecycleActions(value, running, visible)
+      const delivery = useDeliveryAction(value.sidechatId)
+      const writable = resultsAvailable && lifecycle.writable
       const [overview, setOverview] = useState(null)
       const [preview, setPreview] = useState(null)
       const [busy, setBusy] = useState(false)
       const [message, setMessage] = useState('')
       const working = React.useRef(false)
       const previewSeq = React.useRef(0)
+      const saveTrigger = React.useRef(null)
       const readPreview = async () => {
         const seq = ++previewSeq.current
         const result = await rpc('promotePreview', { sidechatId: value.sidechatId })
@@ -1286,9 +1384,10 @@ window.__ModuleLoader__.load({
         return result
       }
       React.useEffect(() => {
+        if (!resultsAvailable) return
         void readPreview().catch(() => {})
         return () => { previewSeq.current += 1 }
-      }, [value.sidechatId])
+      }, [value.sidechatId, resultsAvailable])
       React.useEffect(() => {
         if (!writable) setPreview(null)
       }, [writable])
@@ -1329,7 +1428,7 @@ window.__ModuleLoader__.load({
           throw error
         }
       }, '保存结果尚未确认。侧聊记录会保留，请核对原保存结果。')
-      const saved = overview?.status === 'saved' && typeof overview.promotedSessionId === 'string'
+      const saved = resultsAvailable && overview?.status === 'saved' && typeof overview.promotedSessionId === 'string'
       const openSaved = async () => {
         try {
           await currentCtx.uiWorkspace.openSession(overview.promotedSessionId)
@@ -1340,23 +1439,29 @@ window.__ModuleLoader__.load({
         }
       }
       const range = saved ? snapshotRange(overview.snapshot) : ''
+      const snapshotAction = saved ? { id: 'snapshot', label: '打开独立会话', onClick: openSaved }
+        : writable ? { id: 'snapshot', label: overview?.status === 'pending' ? '核对保存' : '保存为独立会话',
+          disabled: busy, onClick: trigger => {
+            saveTrigger.current = trigger
+            void showPreview()
+          } } : null
+      const primary = [newSidechatAction(value.parentId), snapshotAction].filter(Boolean)
+      const actions = [...primary, ...lifecycle.actions, resultsAvailable ? delivery : null].filter(Boolean)
+      const saveDialogOpen = preview !== null && writable
+      const savedStatus = saved ? `已保存至 ${workspaceLabel(overview)}` + (range === '' ? '' : ` · ${range}`) : ''
+      const status = [savedStatus, ...lifecycle.notes, saveDialogOpen ? '' : message].filter(Boolean).join(' ')
       return h(React.Fragment, null,
-        h('div', { style: styles.toolbar, role: 'group', 'aria-label': '侧聊结果操作' },
-          saved ? h('button', {
-            type: 'button', style: styles.toolbarButton, onClick: openSaved,
-          }, '打开独立会话') : writable ? h('button', {
-            type: 'button', style: styles.toolbarButton, disabled: busy, onClick: () => void showPreview(),
-          }, overview?.status === 'pending' ? '核对保存…' : '保存为独立会话…') : null,
-          h(DeliveryStatusButton, { sidechatId: value.sidechatId }),
-        ),
-        saved ? h('div', { style: styles.statusLine, role: 'status' },
-          `已保存至 ${workspaceLabel(overview)}` + (range === '' ? '' : ` · ${range}`),
-        ) : null,
-        preview !== null && writable ? h(SnapshotSaveDialog, {
+        h(SidechatActionRow, { actions, primaryCount: primary.length }),
+        status === '' ? null : h('div', { style: { ...styles.statusLine, overflowWrap: 'anywhere' }, role: 'status' }, status),
+        saveDialogOpen ? h(SnapshotSaveDialog, {
           key: preview.status + ':' + preview.workspaceId + ':' + preview.snapshot?.throughSeq,
           preview, busy, message, onConfirm: workspaceId => void save(workspaceId),
-          onRefresh: () => void showPreview(), onClose: () => setPreview(null),
-        }) : message !== '' ? h('div', { style: styles.statusLine, role: 'status' }, message) : null,
+          onRefresh: () => void showPreview(), onClose: () => {
+            setPreview(null)
+            restoreActionFocus(saveTrigger.current)
+          },
+        }) : null,
+        lifecycle.confirmation,
       )
     }
 
@@ -1440,14 +1545,13 @@ window.__ModuleLoader__.load({
       const status = feedback || (checkOnly ? '追问状态待确认' : running ? '侧聊正在回答…' : '')
       const disabled = busy || draft.question.trim() === ''
       return h('form', {
-        style: {
-          ...styles.draftComposer,
-          flex: 'none', background: 'var(--dsw-alias-bg-layer-1)',
-          borderColor: 'var(--dsw-alias-border-l3)',
-        },
+        className: 'dsh-sidechat-followup',
+        style: { ...styles.draftComposer, flex: 'none', minWidth: 0 },
         onSubmit: event => { event.preventDefault(); void submit() },
       },
-        (draft.quotes ?? []).map(text => h(QuoteCard, { key: text, text,
+        draft.quotes?.length ? h('div', {
+          style: { display: 'grid', gap: 8, maxBlockSize: 'min(10rem, 22dvh)', overflowY: 'auto' },
+        }, draft.quotes.map(text => h(QuoteCard, { key: text, text,
           onRemove: busy || checkOnly ? undefined : () => {
             const current = draftRef.current
             if (sending.current || current.requestId !== undefined) return
@@ -1455,10 +1559,10 @@ window.__ModuleLoader__.load({
             setFeedback('')
             focusInput()
           },
-        })),
+        }))) : null,
         h('textarea', {
-          ref: inputRef,
-          style: styles.draftInput, value: draft.question, disabled: busy, readOnly: checkOnly,
+          ref: inputRef, className: 'dsh-sidechat-followup-input', rows: 1,
+          style: styles.followupInput, value: draft.question, disabled: busy, readOnly: checkOnly,
           placeholder: '在当前侧聊中继续追问', 'aria-label': '在当前侧聊中继续追问',
           onChange: event => saveDraft({ ...draftRef.current, question: event.target.value }),
           onKeyDown: event => {
@@ -1472,7 +1576,7 @@ window.__ModuleLoader__.load({
         h('div', { style: styles.draftFooter },
           h('span', {
             role: 'status',
-            style: { fontSize: 12, color: 'var(--dsw-alias-label-secondary)', flex: 1 },
+            style: { fontSize: 12, color: 'var(--dsw-alias-label-secondary)', flex: 1, minWidth: 0, overflowWrap: 'anywhere' },
           }, status),
           h('button', {
             type: 'submit', disabled,
@@ -1522,8 +1626,19 @@ window.__ModuleLoader__.load({
         className: 'dsh-sidechat-history-view',
         style: { display: 'flex', flexDirection: 'column', flex: 1, minHeight: 0, minWidth: 0 },
       },
-        h('style', null, '.dsh-sidechat-history-view [data-conversation-region="composer"] { display: none; }'),
-        identity === undefined ? null : h(LifecycleToolbar, { value: identity, running: session.running, visible }),
+        h('style', null, `
+          .dsh-sidechat-history-view [data-conversation-region="composer"] { display: none; }
+          .dsh-sidechat-followup:has(.dsh-sidechat-followup-input:focus-visible) {
+            outline: var(--dsw-focus-ring-width, 2px) solid var(--dsw-focus-ring-color, Highlight);
+            outline-offset: 2px;
+          }
+          .dsh-sidechat-followup-input:focus { outline: none; }
+          .dsh-sidechat-followup-input::placeholder {
+            opacity: 1;
+            color: var(--dsw-alias-label-tertiary, GrayText);
+          }
+        `),
+        identity === undefined ? null : h(ChildToolbar, { value: identity, running: session.running, visible }),
         h('div', { style: { display: 'flex', flex: 1, minHeight: 0 } }, content),
         child === undefined || !lifecycleWritable(state) ? null : h(FollowupComposer, {
           key: child.sidechatId, child, childId: sessionId, running: session.running, visible,
@@ -1539,20 +1654,17 @@ window.__ModuleLoader__.load({
       const resource = useResource(info.tab.contentId)
       const value = resource?.value
       const closeTab = () => { try { info.tab.actions?.close?.() } catch {} }
-      const pane = (...body) => h('div', { style: styles.tab },
-        h(SidechatControls, { value, info, closeTab }), ...body,
-      )
+      const pane = (...body) => h('div', { style: styles.tab }, ...body)
       if (value === undefined) {
         return h('div', { style: { padding: 16, color: 'var(--dsw-alias-label-secondary, #6b6b66)', fontSize: 13 } }, '侧聊加载中…')
       }
       if (value.kind === 'missing') {
         return h('div', { style: { padding: 16, display: 'flex', flexDirection: 'column', gap: 10 } },
-          h('div', { style: { fontSize: 13, color: 'var(--dsw-alias-label-secondary, #6b6b66)' } }, '这个侧聊草稿已失效（页面已刷新）。请关闭后重新打开侧聊。'),
-          h('button', { type: 'button', style: styles.toolbarButton, onClick: closeTab }, '关闭标签页'),
+          h('div', { style: { fontSize: 13, color: 'var(--dsw-alias-label-secondary, #6b6b66)' } }, '这个侧聊草稿已失效（页面已刷新）。请使用标签栏的关闭按钮，再重新打开侧聊。'),
         )
       }
       if (value.kind === 'draft') {
-        return pane(h(DraftShell, {
+        return pane(h(SidechatActionRow, { actions: [newSidechatAction(value.sourceSessionId)] }), h(DraftShell, {
           draft: value, onClose: closeTab, visible: info.tab.visible,
           replaceWithChild: async child => {
             const reference = currentCtx.sessions.retain({
@@ -1573,18 +1685,18 @@ window.__ModuleLoader__.load({
         }))
       }
       if (value.kind === 'history') {
-        return pane(h(SourceHistory, { parentId: value.parentId, tab: info.tab }))
+        return pane(h(SidechatActionRow, { actions: [newSidechatAction(value.parentId, info.tab.id)] }),
+          h(SourceHistory, { parentId: value.parentId, tab: info.tab }))
       }
       if (value.kind === 'unavailable') {
         return pane(
-          h(LifecycleToolbar, { value, visible: info.tab.visible }),
+          h(ChildToolbar, { value, visible: info.tab.visible, resultsAvailable: false }),
           h('div', { style: styles.statusLine, role: 'status' },
             '暂时无法读取侧聊正文。请关闭标签后，从来源会话的「侧聊记录」重试。',
           ),
         )
       }
       return pane(
-        h(ChildToolbar, { value }),
         h('div', { style: styles.conversation },
           h('div', { style: { position: 'absolute', inset: 0, display: 'flex', minWidth: 0, minHeight: 0 } },
             h(SessionProvider, { session: value.reference }, renderSlot('sidechat.chat.conversation', { visible: info.tab.visible })),

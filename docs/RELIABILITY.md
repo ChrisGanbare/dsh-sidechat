@@ -65,6 +65,12 @@ pnpm test
 
 A successful run prints each passing case and exits with code 0. The test harness creates a temporary DSH home.
 
+## Reconcile confirmed cascade deletion
+
+A compatible deletion plugin can publish the Host-local event `sidechat/cascade-delete-confirmed` with `{ version: 1, rootSessionId, removedSessionIds }`. Publish only after checking each native log removal in the same operation. Preview output, the planned lineage, disposal events, and the absence of a session from a list do not prove deletion.
+
+The sidechat Host requires both IDs of the same settled sidechat in one receipt and checks archive state, live objects, durable session storage and the native query result. If a deleted log still has a resident object, the exact receipt remains in the sidechat index so the next Host can check it again. Any retained session or unknown result retains the row. Reconciliation only changes the sidechat index. Independently saved sessions, their content, and Workspace memberships remain available. Older entries without a receipt are retained.
+
 ## Review scope
 
 A passing review means:

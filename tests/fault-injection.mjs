@@ -1,6 +1,6 @@
 // Fault-injection checks for the sidechat Host.
 // Run: node tests/fault-injection.mjs
-import { mkdtemp, mkdir, readFile, rm, writeFile } from 'node:fs/promises'
+import { mkdtemp, mkdir, readFile, rm, stat, writeFile } from 'node:fs/promises'
 import { readFileSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
@@ -32,7 +32,9 @@ async function createHarness(chats, options = {}) {
   const profile = 'test'
   const indexDir = join(home, 'sidechat', profile)
   await mkdir(indexDir, { recursive: true })
-  await writeFile(join(indexDir, 'index.json'), JSON.stringify({ version: 1, chats }, null, 2), 'utf8')
+  await writeFile(join(indexDir, 'index.json'), JSON.stringify({ version: 1, chats,
+    pendingCascadeDeletes: options.pendingCascadeDeletes,
+  }, null, 2), 'utf8')
   const oldHome = process.env.DSH_HOME
   const oldProfile = process.env.DSH_PROFILE
   process.env.DSH_HOME = home
@@ -153,8 +155,15 @@ async function createHarness(chats, options = {}) {
     }
   }
   const manager = new NativeManager()
+  const persistence = options.cascadePersistence === true ? {
+    stat: async id => {
+      if (options.cascadeStat !== undefined) return options.cascadeStat(id)
+      return events.has(id) ? { header: headers.get(id) ?? { id } } : undefined
+    },
+  } : undefined
+  const sessions = { get: id => options.liveSessions?.[id] ?? agents.get(id)?.session }
   const ctx = {
-    get: name => (name === 'pluginPackages' ? undefined : undefined),
+    get: name => name === 'sessionPersistence' ? persistence : name === 'sessions' ? sessions : undefined,
     logger: { info() {}, warn: message => calls.warnings.push(message) },
     effect: fn => {
       const cleanup = fn()
@@ -321,6 +330,11 @@ async function createHarness(chats, options = {}) {
     guardTool: (name, id) => toolGuard?.({ name, agent: { id } }),
     contextFor: id => runtimeContext({ agent: { id } }),
     endTurn: id => listeners.get('session/event')({ id }, { type: 'turn/end' }),
+    confirmCascade: receipt => {
+      const listener = listeners.get('sidechat/cascade-delete-confirmed')
+      assert.equal(typeof listener, 'function', 'Host cascade confirmation listener registered')
+      return listener(receipt)
+    },
     preStep: id => listeners.get('agent/pre-step')({ agent: { id } }, () => 'run'),
   }
 }
@@ -1312,6 +1326,157 @@ test('archived or missing source keeps owned sidechat read-only and preserves sn
     assert.equal((await orphan.call('listSource', { sourceSessionId: 'p1' })).chats[0].childId, 'c1')
     assert.deepEqual(orphan.calls.restore, [])
   } finally { await orphan.cleanup() }
+})
+
+const cascadeContext = { sourceOffline: true, childOffline: true, sourceMissing: true, cascadePersistence: true }
+const cascadeReceipt = (...removedSessionIds) => ({ version: 1, rootSessionId: removedSessionIds[0], removedSessionIds })
+
+async function indexSnapshot(h) {
+  const file = join(h.indexDir, 'index.json')
+  const { ino, mtimeNs } = await stat(file, { bigint: true })
+  return { content: await readFile(file, 'utf8'), ino, mtimeNs }
+}
+
+test('confirmed cascade prunes only its matching sidechat without touching the saved root, and replay does not write', async () => {
+  const saved = baseChat({ status: 'promoted', promotedSessionId: 'saved-1', promotedWorkspaceId: 'w1' })
+  const unrelated = baseChat({ sidechatId: 's2', parentSessionId: 'p1', childId: 'c2' })
+  const history = numberedHistory(completedRound(1, 'saved question', 'saved answer'))
+  const h = await createHarness([saved, unrelated], {
+    ...cascadeContext, workspaceMembers: ['saved-1'], events: { p1: [], c1: [], 'saved-1': history },
+  })
+  try {
+    assert.equal((await h.call('list')).chats.length, 2)
+    h.events.delete('p1')
+    h.events.delete('c1')
+    await h.confirmCascade(cascadeReceipt('p1', 'c1'))
+    assert.deepEqual((await h.call('list')).chats.map(row => row.sidechatId), ['s2'])
+    const after = await indexSnapshot(h)
+    assert.deepEqual(JSON.parse(after.content).chats, [unrelated])
+    assert.deepEqual(h.events.get('saved-1'), history)
+    assert.deepEqual(h.workspaces[0].sessionIds, ['saved-1'])
+    assert.equal(h.calls.attach, 0)
+    assert.equal(h.calls.createRoot, 0)
+    await h.confirmCascade(cascadeReceipt('p1', 'c1'))
+    assert.deepEqual(await indexSnapshot(h), after)
+  } finally { await h.cleanup() }
+})
+
+test('archive states keep the index until an actual cascade removes both archived sessions', async () => {
+  const h = await createHarness([baseChat({ lifecycle: 'archived' })], {
+    ...cascadeContext, archived: ['p1', 'c1'], events: { p1: [], c1: [] },
+  })
+  try {
+    const before = await indexSnapshot(h)
+    assert.equal((await h.call('listSource', { sourceSessionId: 'p1' })).chats[0].sourceState, 'archived')
+    assert.deepEqual(await indexSnapshot(h), before)
+    await h.confirmCascade(cascadeReceipt('p1', 'c1'))
+    assert.deepEqual(await indexSnapshot(h), before)
+    h.events.delete('p1')
+    h.events.delete('c1')
+    h.archived.length = 0
+    await h.confirmCascade(cascadeReceipt('p1', 'c1'))
+    assert.deepEqual((await h.call('list')).chats, [])
+  } finally { await h.cleanup() }
+})
+
+test('historical absence, invalid proof and client RPC leave an orphan sidechat row byte-identical', async () => {
+  const h = await createHarness([baseChat()], cascadeContext)
+  try {
+    const before = await indexSnapshot(h)
+    assert.equal((await h.call('listSource', { sourceSessionId: 'p1' })).chats[0].sourceState, 'missing')
+    await h.confirmCascade({ ...cascadeReceipt('p1', 'c1'), version: 0 })
+    const response = await h.rawCall('sidechat/cascade-delete-confirmed', cascadeReceipt('p1', 'c1'))
+    assert.equal(response.ok, false)
+    assert.deepEqual(await indexSnapshot(h), before)
+  } finally { await h.cleanup() }
+})
+
+test('partial cascade receipts are not combined and an absent saved ID cannot replace child proof', async () => {
+  const h = await createHarness([baseChat({
+    status: 'promoted', promotedSessionId: 'saved-1', promotedWorkspaceId: 'w1',
+  })], cascadeContext)
+  try {
+    await h.call('list')
+    const before = await indexSnapshot(h)
+    for (const receipt of [
+      cascadeReceipt('p1'),
+      cascadeReceipt('c1'),
+      cascadeReceipt('p1', 'saved-1'),
+    ]) {
+      await h.confirmCascade(receipt)
+      assert.deepEqual(await indexSnapshot(h), before)
+    }
+  } finally { await h.cleanup() }
+
+  const existing = await createHarness([baseChat({
+    status: 'promoted', promotedSessionId: 'saved-1', promotedWorkspaceId: 'w1',
+  })], { ...cascadeContext, events: { p1: [], c1: [] } })
+  try {
+    await existing.call('list')
+    const before = await indexSnapshot(existing)
+    await existing.confirmCascade(cascadeReceipt('p1', 'saved-1'))
+    assert.deepEqual(await indexSnapshot(existing), before)
+  } finally { await existing.cleanup() }
+})
+
+test('a live or durable session, unreadable storage, query error or timeout retains the sidechat index', async () => {
+  for (const [label, options, expectedPending] of [
+    ['persistence unavailable', { cascadePersistence: false }],
+    ['durable child', { cascadeStat: async id => id === 'c1' ? { header: { id } } : undefined }],
+    ['live source agent', { sourceOffline: false }, true],
+    ['live child session without an agent', { liveSessions: { c1: { id: 'c1' } } }, true],
+    ['unreadable persistence', { cascadeStat: async () => { throw new Error('disk read failed') } }],
+    ['unreadable query', { beforeRead: async () => { throw new Error('native read failed') } }],
+    ['native query timeout', { readHang: 'c1' }],
+  ]) {
+    const h = await createHarness([baseChat()], { ...cascadeContext, ...options })
+    try {
+      await h.call('list')
+      const before = await indexSnapshot(h)
+      await h.confirmCascade(cascadeReceipt('p1', 'c1'))
+      const after = await indexSnapshot(h)
+      if (expectedPending) {
+        assert.deepEqual(JSON.parse(after.content).chats, JSON.parse(before.content).chats, label)
+        assert.equal(JSON.parse(after.content).pendingCascadeDeletes.length, 1, label)
+        await h.confirmCascade(cascadeReceipt('p1', 'c1'))
+        assert.deepEqual(await indexSnapshot(h), after, label)
+      } else {
+        assert.deepEqual(after, before, label)
+      }
+    } finally { await h.cleanup() }
+  }
+})
+
+test('cold Host rechecks persisted receipt for the exact row and keeps unproven history', async () => {
+  const known = baseChat({ status: 'promoted', promotedSessionId: 'saved-1', promotedWorkspaceId: 'w1' })
+  const archived = baseChat({ sidechatId: 'archive', parentSessionId: 'p2', childId: 'c2', lifecycle: 'archived' })
+  const unknown = baseChat({ sidechatId: 'unproven', parentSessionId: 'p3', childId: 'c3' })
+  const live = await createHarness([known, archived, unknown], {
+    ...cascadeContext, liveSessions: { c1: { id: 'c1' } }, archived: ['c2'],
+  })
+  let pendingCascadeDeletes
+  try {
+    await live.confirmCascade(cascadeReceipt('p1', 'c1'))
+    const snapshot = JSON.parse((await indexSnapshot(live)).content)
+    assert.deepEqual(snapshot.chats, [known, archived, unknown])
+    pendingCascadeDeletes = snapshot.pendingCascadeDeletes
+    assert.deepEqual(pendingCascadeDeletes, [{ rootSessionId: 'p1', sidechatId: 's1',
+      parentSessionId: 'p1', childId: 'c1', createdAt: known.createdAt }])
+  } finally { await live.cleanup() }
+
+  pendingCascadeDeletes.push({ rootSessionId: 'p3', sidechatId: 'unproven', parentSessionId: 'p3',
+    childId: 'different-child-id', createdAt: unknown.createdAt })
+  const cold = await createHarness([known, archived, unknown], {
+    ...cascadeContext, pendingCascadeDeletes, archived: ['c2'], workspaceMembers: ['saved-1'], events: { 'saved-1': [] },
+  })
+  try {
+    for (let attempt = 0; attempt < 100 && (await cold.call('list')).chats.length !== 2; attempt++) await sleep(10)
+    const snapshot = JSON.parse((await indexSnapshot(cold)).content)
+    assert.deepEqual(snapshot.chats, [archived, unknown])
+    assert.deepEqual(snapshot.pendingCascadeDeletes, [pendingCascadeDeletes[1]])
+    assert.deepEqual(cold.workspaces[0].sessionIds, ['saved-1'])
+    assert.equal(cold.events.has('saved-1'), true)
+  } finally { await cold.cleanup() }
 })
 
 let failed = 0
