@@ -8,7 +8,7 @@
 
 ## 发布版本
 
-- 版本：`0.1.3`
+- 版本从插件的 `package.json` 读取。市场的版本条目与对应的 Git 标签保持一致。
 - DSH：`0.2.2-rc.5`
 - 平台：Windows Desktop
 - 安装 target：
@@ -26,8 +26,8 @@ git+https://github.com/ChrisGanbare/dsh-sidechat.git#<40-char-commit-sha>
   - zh：侧聊
   - en：Side chats
 - description：
-  - zh：划词或直达打开侧聊，使用原生子会话，可回传来源会话。
-  - en：Open a selection or direct side chat using a native child session, then send findings back to the source session.
+  - zh：发起侧聊，把结果带回主会话，或保存为独立会话。
+  - en：Start a side chat, return findings to your main chat, or save it as a separate conversation.
 - author：ChrisGanbare
 - repository：<https://github.com/ChrisGanbare/dsh-sidechat>
 - icon：`icon.svg`
@@ -45,23 +45,17 @@ git+https://github.com/ChrisGanbare/dsh-sidechat.git#<40-char-commit-sha>
 https://raw.githubusercontent.com/ChrisGanbare/dsh-sidechat/main/market/index.json
 ```
 
-该索引条目对应当前 `0.1.3` 候选提交；发布后以 `v0.1.3` tag 指向的 commit 为准：
-
-```text
-git+https://github.com/ChrisGanbare/dsh-sidechat.git#v0.1.3
-```
-
-安装 GitHub 源码时也可直接使用 tag（发布后可用）：
+源码安装使用对应版本的 Git 标签。`v0.2.0` 的安装指令为：
 
 ```powershell
-dsh plugin --profile desktop add git+https://github.com/ChrisGanbare/dsh-sidechat.git#v0.1.3
+dsh plugin --profile desktop add git+https://github.com/ChrisGanbare/dsh-sidechat.git#v0.2.0
 ```
 
 ## 提交方式
 
-1. 合并 `fix/blockers` 到 `main`。
-2. 在合并后的 `main` 上，对**代码提交**（包含 `package.json` 0.1.3、Host/Client、测试与文档）打 tag `v0.1.3`。
-3. 取 `git rev-parse "v0.1.3^{commit}"` 的完整 40 位小写 SHA；它必须是**代码提交**（例如 v0.1.2 解析为 `50a328b7f83a2b7ae0617f62d252796953c75995`），不是标签对象 SHA，也不是更新 `market/index.json` 的元数据提交。
+1. 核对候选版本、支持的 DSH 版本、使用说明和更新记录。
+2. 为验收通过的**代码提交**创建版本标签。
+3. 将标签解析为完整 40 位小写代码提交 SHA。市场条目固定到此提交，市场元数据更新使用后续提交。
 4. 若目标市场接受 PR：向该市场的 format 1 index 仓库提交条目；`source.commit` 必须是第 3 步解析后的代码提交 SHA（DSH format 1 不接受 tag、标签对象或元数据提交作为 `source.commit`）。Git 源码安装仍可使用 `#v0.1.3` tag。
 5. 若目标市场自动抓取：确认仓库公开且带 `dsh-plugin` topic，等待索引刷新。
 
@@ -71,5 +65,5 @@ dsh plugin --profile desktop add git+https://github.com/ChrisGanbare/dsh-sidecha
 
 - `node --check index.js`
 - `node --check client.js`
-- 真实 Desktop 加载：插件管理启用 `@local/dsh-sidechat`，停用 `dsh-btw`
-- 关键路径：划词气泡、child composer、保存/回传
+- 隔离 Desktop 加载：插件管理启用 `@local/dsh-sidechat`，核对组件运行和插件详情
+- 关键路径：划词、直接新建、追问、关页恢复、停止、归档、恢复、保存和回传

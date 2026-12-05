@@ -1,12 +1,12 @@
 {
   "format": 1,
   "title": {
-    "en": "dsh-sidechat",
+    "en": "Side chats",
     "zh": "侧聊"
   },
   "description": {
-    "en": "Side chats for DeepSeek Harness, with selection/direct entry, native child sessions, backhaul and save.",
-    "zh": "DeepSeek Harness 侧聊：划词/直达入口、原生子会话、回传与保存。"
+    "en": "Start a side chat, return findings to your main chat, or save it as a separate conversation.",
+    "zh": "发起侧聊，把结果带回主会话，或保存为独立会话。"
   },
   "metadata": {},
   "plugins": [
@@ -17,8 +17,8 @@
         "zh": "侧聊"
       },
       "description": {
-        "en": "Open a selection or direct side chat using a native child session, then send findings back to the source session.",
-        "zh": "划词或直达打开侧聊，使用原生子会话，可回传来源会话。"
+        "en": "Start a side chat, return findings to your main chat, or save it as a separate conversation.",
+        "zh": "发起侧聊，把结果带回主会话，或保存为独立会话。"
       },
       "icon": "../icon.svg",
       "author": "ChrisGanbare",
