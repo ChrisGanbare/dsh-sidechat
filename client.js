@@ -10,6 +10,7 @@ window.__ModuleLoader__.load({
     const drafts = new Map()
     const childParents = new Map()
     const childTitles = new Map()
+    const followupInputs = new Map()
     const pendingDrafts = new Map()
     const pendingListeners = new Set()
     const deliveryAttempts = new Map()
@@ -25,11 +26,24 @@ window.__ModuleLoader__.load({
     const PENDING_KEY = 'dsh-sidechat:pending:' + window.location.origin
     const TITLES_KEY = 'dsh-sidechat:titles:' + window.location.origin
     const DELIVERY_KEY = 'dsh-sidechat:deliveries:' + window.location.origin
+    const titleSegmenter = new Intl.Segmenter(undefined, { granularity: 'grapheme' })
+    function displayTitle(value, fallback) {
+      const text = value.trim().replace(/\s+/g, ' ').replace(/[\uD800-\uDFFF]/gu, '')
+      if (text.length <= 60) return text || fallback
+      let end = 0
+      for (const { index, segment } of titleSegmenter.segment(text)) {
+        if (index + segment.length > 60) break
+        end = index + segment.length
+      }
+      return text.slice(0, end) || fallback
+    }
     try {
       const storedTitles = JSON.parse(window.localStorage.getItem(TITLES_KEY) ?? '[]')
       if (Array.isArray(storedTitles)) {
         for (const item of storedTitles) {
-          if (Array.isArray(item) && typeof item[0] === 'string' && typeof item[1] === 'string') childTitles.set(item[0], item[1])
+          if (Array.isArray(item) && typeof item[0] === 'string' && typeof item[1] === 'string') {
+            childTitles.set(item[0], displayTitle(item[1], '侧聊'))
+          }
         }
       }
     } catch {}
@@ -165,10 +179,15 @@ window.__ModuleLoader__.load({
       },
       draft: { padding: 16, display: 'flex', flexDirection: 'column', gap: 10, height: '100%', boxSizing: 'border-box' },
       quote: {
-        borderLeft: '3px solid #3b6ef6', padding: '6px 10px',
-        color: '#d8d8d8', fontSize: 13,
-        background: '#2f2f2f', borderRadius: 6,
-        maxHeight: 80, overflow: 'auto', whiteSpace: 'pre-wrap',
+        display: 'grid', gridTemplateColumns: 'minmax(0, 1fr) auto', alignItems: 'start',
+        gap: '4px 8px', minWidth: 0, padding: '6px 8px', fontSize: 12,
+        border: '1px solid var(--dsw-alias-border-l2, GrayText)', borderRadius: 8,
+        color: 'var(--dsw-alias-label-primary, CanvasText)',
+        background: 'var(--dsw-alias-bg-layer-2, var(--dsw-alias-bg-base, Canvas))',
+      },
+      quoteBody: {
+        gridColumn: '1 / -1', minWidth: 0, maxHeight: 68, overflow: 'auto',
+        whiteSpace: 'pre-wrap', overflowWrap: 'anywhere',
       },
       textarea: {
         width: '100%', minHeight: 120, resize: 'vertical', boxSizing: 'border-box',
@@ -423,7 +442,7 @@ window.__ModuleLoader__.load({
     function rememberChild({ childId, parentSessionId, sidechatId, title }) {
       childParents.set(childId, { sidechatId, parentSessionId })
       if (typeof title === 'string' && title.trim() !== '') {
-        childTitles.set(childId, title)
+        childTitles.set(childId, displayTitle(title, '侧聊'))
         persistChildTitles()
       }
     }
@@ -676,12 +695,24 @@ window.__ModuleLoader__.load({
       }, `加入草稿 · ${count} 条待处理`)
     }
 
-    function menuButton(label, onClick) {
+    function menuButton(label, onClick, disabled = false) {
       return h('button', {
-        type: 'button', role: 'menuitem', style: styles.menuButton,
+        type: 'button', role: 'menuitem', disabled,
+        style: disabled ? { ...styles.menuButton, opacity: 0.5, cursor: 'default' } : styles.menuButton,
         onPointerDown: event => event.preventDefault(),
         onClick,
       }, label)
+    }
+
+    function QuoteCard({ text, onRemove }) {
+      return h('div', { style: styles.quote, role: 'group', 'aria-label': '引用' },
+        h('span', { style: { color: 'var(--dsw-alias-label-secondary, CanvasText)' } }, '引用'),
+        h('button', {
+          type: 'button', style: styles.toolbarButton, disabled: onRemove === undefined,
+          'aria-label': '移除引用', onClick: onRemove,
+        }, '移除'),
+        h('div', { style: styles.quoteBody }, text),
+      )
     }
 
     function SelectionMenu(props) {
@@ -695,6 +726,12 @@ window.__ModuleLoader__.load({
       if (child !== undefined) {
         if (!sidechatWritable(child.sidechatId)) return null
         return h('div', { style: styles.menu, role: 'menu', 'aria-label': '侧聊操作' },
+          menuButton('加入当前侧聊输入框', () => {
+            const input = followupInputs.get(props.sessionId)
+            if (!sidechatWritable(child.sidechatId) || !input?.canQuote()) return
+            props.clearSelection(); props.dismiss()
+            input.addQuote(text)
+          }, followupInputs.get(props.sessionId)?.canQuote() !== true),
           menuButton('加入主会话草稿', () => {
             props.clearSelection(); props.dismiss()
             if (!sidechatWritable(child.sidechatId)) return
@@ -707,8 +744,8 @@ window.__ModuleLoader__.load({
         )
       }
       return h('div', { style: styles.menu, role: 'menu', 'aria-label': '侧聊操作' },
-        menuButton('添加到对话', quote),
-        menuButton(newSidechatLabel, () => {
+        menuButton('加入主会话输入框', quote),
+        menuButton('引用并新建侧聊', () => {
           props.clearSelection(); props.dismiss()
           openDraft(props.sessionId, text)
         }),
@@ -744,8 +781,12 @@ window.__ModuleLoader__.load({
       const [busy, setBusy] = useState(false)
       const [error, setError] = useState('')
       const [hasText, setHasText] = useState(String(draft.question ?? '').trim() !== '')
+      const [quote, setQuote] = useState(draft.quote ?? '')
       const [contextStatus, setContextStatus] = useState(Object.hasOwn(draft, 'throughSeq') ? 'ready' : 'loading')
       const [createdChild, setCreatedChild] = useState(draft.createdChild ?? null)
+      React.useLayoutEffect(() => {
+        if (visible && createdChild === null) questionRef.current?.focus({ preventScroll: true })
+      }, [visible, createdChild])
       React.useEffect(() => {
         if (contextStatus !== 'loading' || createdChild !== null) return
         let live = true
@@ -756,7 +797,7 @@ window.__ModuleLoader__.load({
         return () => { live = false }
       }, [contextStatus, createdChild, draft])
       const acceptChild = (result, canOpen = true) => {
-        rememberChild({ ...result, title: result.title ?? draft.question.trim().slice(0, 60) })
+        rememberChild({ ...result, title: result.title ?? displayTitle(draft.question, '侧边聊天') })
         draft.createdChild = {
           childId: result.childId,
           parentSessionId: result.parentSessionId,
@@ -781,6 +822,8 @@ window.__ModuleLoader__.load({
         const question = String(questionRef.current?.value ?? '').trim()
         if (busy || question === '' || contextStatus !== 'ready') return
         setBusy(true); setError('')
+        draft.quoteLocked = true
+        persistDrafts()
         try {
           const result = await rpc('create', {
             sidechatId: draft.sidechatId,
@@ -816,6 +859,8 @@ window.__ModuleLoader__.load({
             return
           }
           if (chat?.status === 'create-failed') {
+            draft.quoteLocked = false
+            persistDrafts()
             setError('侧聊未创建。草稿已保留，可重新发送或新建侧聊。')
             return
           }
@@ -866,7 +911,6 @@ window.__ModuleLoader__.load({
               : contextStatus === 'failed' ? '暂时无法读取主会话。'
                 : draft.throughSeq === null ? '主会话暂无已完成的轮次。'
                   : '参考新建时主会话最近一轮已完成对话。'),
-          draft.quote === '' ? null : h('div', { style: styles.quote }, draft.quote),
           contextStatus !== 'failed' ? null : h('button', {
             type: 'button', style: styles.toolbarButton, onClick: () => setContextStatus('loading'),
           }, '重新读取主会话'),
@@ -877,6 +921,13 @@ window.__ModuleLoader__.load({
           ),
         ),
         h('div', { style: styles.draftComposer },
+          quote === '' ? null : h(QuoteCard, { text: quote, onRemove: busy || draft.quoteLocked ? undefined : () => {
+            if (draft.quoteLocked) return
+            draft.quote = ''
+            setQuote('')
+            persistDrafts()
+            questionRef.current?.focus({ preventScroll: true })
+          } }),
           h('textarea', {
             ref: questionRef,
             style: styles.draftInput,
@@ -943,7 +994,7 @@ window.__ModuleLoader__.load({
             h('circle', { cx: 15, cy: 10.8, r: 1, fill: 'currentColor', stroke: 'none' }),
           ),
         ),
-        h('span', { style: { overflow: 'hidden', textOverflow: 'ellipsis', whiteSpace: 'nowrap', verticalAlign: 'middle' } }, title),
+        h('span', { title, style: { overflow: 'hidden', textOverflow: 'ellipsis', whiteSpace: 'nowrap', verticalAlign: 'middle' } }, title),
       )
     }
 
@@ -1313,41 +1364,67 @@ window.__ModuleLoader__.load({
       return props.renderSlot('conversation.session', { view: 'chat' })
     }
 
-    function FollowupComposer({ child, childId, running }) {
+    function FollowupComposer({ child, childId, running, visible }) {
       const key = 'dsh-sidechat:followup:' + window.location.origin + ':' + child.sidechatId
       const [draft, setDraft] = useState(() => {
         try {
           const stored = JSON.parse(window.sessionStorage.getItem(key) ?? 'null')
-          if (typeof stored?.question === 'string') return stored
+          if (typeof stored?.question === 'string') {
+            const quotes = Array.isArray(stored.quotes)
+              ? stored.quotes.filter(quote => typeof quote === 'string' && quote.trim() !== '') : []
+            return { ...stored, quotes }
+          }
         } catch {}
         return { question: '' }
       })
       const [busy, setBusy] = useState(false)
       const [feedback, setFeedback] = useState('')
       const sending = React.useRef(false)
+      const inputRef = React.useRef(null)
+      const draftRef = React.useRef(draft)
       const saveDraft = value => {
+        draftRef.current = value
         setDraft(value)
         try { window.sessionStorage.setItem(key, JSON.stringify(value)) } catch {}
       }
+      const focusInput = () => inputRef.current?.focus({ preventScroll: true })
+      React.useLayoutEffect(() => {
+        if (!visible) return
+        const input = {
+          canQuote: () => !sending.current && draftRef.current.requestId === undefined,
+          addQuote(text) {
+            const current = draftRef.current
+            const quote = text.replace(/\r\n?/g, '\n').trim()
+            const quotes = current.quotes ?? []
+            if (!quotes.includes(quote)) saveDraft({ ...current, quotes: [...quotes, quote] })
+            setFeedback('已加入当前侧聊输入框（未发送）')
+            focusInput()
+          },
+        }
+        followupInputs.set(childId, input)
+        return () => { if (followupInputs.get(childId) === input) followupInputs.delete(childId) }
+      }, [childId, key, visible])
       const submit = async () => {
-        const question = draft.question.trim()
+        const current = draftRef.current
+        const question = current.question.trim()
         if (sending.current || question === '' || !sidechatWritable(child.sidechatId)) return
         sending.current = true
         setBusy(true)
         setFeedback('')
-        const checkOnly = draft.requestId !== undefined
-        const requestId = draft.requestId ?? uuid()
-        if (!checkOnly) saveDraft({ question, requestId })
+        const checkOnly = current.requestId !== undefined
+        const requestId = current.requestId ?? uuid()
+        const quoted = (current.quotes ?? []).map(text => text.split('\n').map(line => `> ${line}`).join('\n'))
+        if (!checkOnly) saveDraft({ ...current, requestId })
         try {
           const result = await rpc('followup', {
             sidechatId: child.sidechatId, sourceSessionId: child.parentSessionId, childId,
-            question, requestId, checkOnly,
+            question: [...quoted, question].join('\n\n'), requestId, checkOnly,
           })
           if (result.status === 'accepted') {
             saveDraft({ question: '' })
             setFeedback('已提交到侧聊')
           } else if (result.status === 'not-submitted') {
-            saveDraft({ question })
+            saveDraft({ question: current.question, quotes: current.quotes })
             setFeedback(followupRetryNotes.get(result.message) ?? '追问尚未提交。问题已保留，可以重新发送。')
           } else {
             setFeedback('追问提交待确认。问题已保留，请核对提交状态。')
@@ -1370,10 +1447,20 @@ window.__ModuleLoader__.load({
         },
         onSubmit: event => { event.preventDefault(); void submit() },
       },
+        (draft.quotes ?? []).map(text => h(QuoteCard, { key: text, text,
+          onRemove: busy || checkOnly ? undefined : () => {
+            const current = draftRef.current
+            if (sending.current || current.requestId !== undefined) return
+            saveDraft({ ...current, quotes: (current.quotes ?? []).filter(value => value !== text) })
+            setFeedback('')
+            focusInput()
+          },
+        })),
         h('textarea', {
+          ref: inputRef,
           style: styles.draftInput, value: draft.question, disabled: busy, readOnly: checkOnly,
           placeholder: '在当前侧聊中继续追问', 'aria-label': '在当前侧聊中继续追问',
-          onChange: event => saveDraft({ question: event.target.value }),
+          onChange: event => saveDraft({ ...draftRef.current, question: event.target.value }),
           onKeyDown: event => {
             if (event.nativeEvent.isComposing || event.nativeEvent.keyCode === 229) return
             if (event.key === 'Enter' && (event.ctrlKey || event.metaKey)) {
@@ -1439,7 +1526,7 @@ window.__ModuleLoader__.load({
         identity === undefined ? null : h(LifecycleToolbar, { value: identity, running: session.running, visible }),
         h('div', { style: { display: 'flex', flex: 1, minHeight: 0 } }, content),
         child === undefined || !lifecycleWritable(state) ? null : h(FollowupComposer, {
-          key: child.sidechatId, child, childId: sessionId, running: session.running,
+          key: child.sidechatId, child, childId: sessionId, running: session.running, visible,
         }),
       )
     }

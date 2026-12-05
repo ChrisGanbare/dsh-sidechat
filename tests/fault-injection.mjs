@@ -907,6 +907,59 @@ test('sidechat keeps the draft turn and explicit quote in a child-only first-tur
   }
 })
 
+test('sidechat titles keep whole graphemes when created and reopened', async () => {
+  const exact = '汉'.repeat(60)
+  const end = '汉'.repeat(59)
+  const joinerEnd = '汉'.repeat(57)
+  const fullFlag = '汉'.repeat(56) + '🇨🇳'
+  const cases = [
+    ['  简短提问  ', '简短提问'],
+    ['  含有\n  空白  ', '含有 空白'],
+    [exact + '超出', exact],
+    [end + '🙂超出', end],
+    [joinerEnd + '👩‍💻超出', joinerEnd],
+    [end + 'e\u0301超出', end],
+    [joinerEnd + '🇨🇳超出', joinerEnd],
+    [fullFlag + '超出', fullFlag],
+    ['e' + '\u0301'.repeat(60) + '超出', '侧边聊天'],
+  ]
+  const orphan = String.fromCharCode(0xd83d)
+  const legacy = [
+    baseChat({ sidechatId: 'legacy-full', childId: 'legacy-full-child', title: end + orphan, question: end + '🙂超出' }),
+    baseChat({ sidechatId: 'legacy-title', childId: 'legacy-title-child', title: end + orphan, question: undefined }),
+  ]
+  const before = await createHarness(legacy)
+  const created = []
+  let persisted
+  try {
+    for (const [index, [question, expected]] of cases.entries()) {
+      const id = 'title-case-' + index
+      const child = await before.call('create', { sidechatId: id, sourceSessionId: 'p1', question, mode: 'none' })
+      assert.equal(child.title, expected)
+      assert.equal(before.calls.prompts.at(-1).prompt[0].text, question.trim())
+      created.push({ id, childId: child.childId, expected })
+    }
+    persisted = JSON.parse(await readFile(join(before.indexDir, 'index.json'), 'utf8')).chats
+    const titles = new Map(persisted.map(chat => [chat.sidechatId, chat.title]))
+    for (const row of created) assert.equal(titles.get(row.id), row.expected)
+    assert.equal(titles.get('legacy-full'), end + orphan)
+    assert.equal(titles.get('legacy-title'), end + orphan)
+  } finally { await before.cleanup() }
+
+  const after = await createHarness(persisted)
+  try {
+    const { chats } = await after.call('listSource', { sourceSessionId: 'p1' })
+    const titles = new Map(chats.map(chat => [chat.sidechatId, chat.title]))
+    const rows = [...created, ...legacy.map(chat => ({ id: chat.sidechatId, childId: chat.childId, expected: end }))]
+    for (const row of rows) {
+      assert.equal(titles.get(row.id), row.expected)
+      const reopened = await after.call('resolveSource', { sessionId: row.childId })
+      assert.equal(reopened.sidechatId, row.id)
+      assert.equal(reopened.title, row.expected)
+    }
+  } finally { await after.cleanup() }
+})
+
 test('null anchor stays empty, legacy unanchored calls use the latest completed turn', async () => {
   const events = []
   const h = await createHarness([], { events: { p1: events } })
