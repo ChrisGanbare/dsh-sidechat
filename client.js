@@ -4,6 +4,8 @@ window.__ModuleLoader__.load({
   id: '@local/dsh-sidechat',
   factory(require) {
     const React = require('react')
+    const { Button, IconClockOutlineRegular, IconPaperclipOutlineRegular, IconPlusOutlineMedium,
+      Menu, MenuItemButton, Tooltip } = require('@deepseek-ai/dsh-client-ui-primitives')
     const h = React.createElement
     const { useState } = React
 
@@ -12,6 +14,7 @@ window.__ModuleLoader__.load({
     const childTitles = new Map()
     const followupInputs = new Map()
     const pendingDrafts = new Map()
+    const draftNotices = new Map()
     const pendingListeners = new Set()
     const deliveryAttempts = new Map()
     const latestDeliveries = new Map()
@@ -42,7 +45,7 @@ window.__ModuleLoader__.load({
       if (Array.isArray(storedTitles)) {
         for (const item of storedTitles) {
           if (Array.isArray(item) && typeof item[0] === 'string' && typeof item[1] === 'string') {
-            childTitles.set(item[0], displayTitle(item[1], '侧聊'))
+            childTitles.set(item[0], displayTitle(item[1], '侧边聊天'))
           }
         }
       }
@@ -94,22 +97,22 @@ window.__ModuleLoader__.load({
     let deliveryDialog
 
     const uuid = () => crypto.randomUUID()
-    const newSidechatLabel = '新建侧聊'
-    const historyLabel = '侧聊记录'
+    const newSidechatLabel = '新建侧边聊天'
+    const historyLabel = '侧边聊天记录'
     const deliveryLabels = {
       'not-sent': '未发出', 'queued': '已入队',
       'received': '主会话已收到', 'unknown': '结果未知',
     }
     const deliveryRetryNotes = new Map([
       ['来源主会话离线，尚未发出。重新打开来源后可以重试。', '来源主会话离线。内容已保留，请打开来源主会话后重试。'],
-      ['侧聊正在关闭，尚未发出。重新打开侧聊后可以重试。', '侧聊正在关闭。内容已保留，请重新打开侧聊后重试。'],
+      ['侧聊正在关闭，尚未发出。重新打开侧聊后可以重试。', '侧边聊天正在关闭。内容已保留，请重新打开侧边聊天后重试。'],
       ['来源会话已归档，尚未发出。恢复来源后可以重试。', '来源会话已归档。内容已保留，请恢复来源会话后重试。'],
     ])
     const followupRetryNotes = new Map([
       ['追问尚未提交。问题已保留，请先打开来源会话。', '追问尚未提交。问题已保留，请先打开来源会话。'],
-      ['侧聊正在关闭，追问尚未提交。请重新打开侧聊。', '侧聊正在关闭。问题已保留，请重新打开侧聊后重试。'],
+      ['侧聊正在关闭，追问尚未提交。请重新打开侧聊。', '侧边聊天正在关闭。问题已保留，请重新打开侧边聊天后重试。'],
       ['来源会话已归档。侧聊记录会保留，请先恢复来源会话。', '来源会话已归档。问题已保留，请恢复来源会话后重试。'],
-      ['侧聊正在停止、结束或已归档。记录会保留，请在恢复后再操作。', '侧聊暂时不能接收追问。问题已保留，请在侧聊恢复后重试。'],
+      ['侧聊正在停止、结束或已归档。记录会保留，请在恢复后再操作。', '侧边聊天暂时不能接收追问。问题已保留，请在侧边聊天恢复后重试。'],
       ['侧聊仍在旧的运行状态中。请等当前处理结束后再操作。', '追问尚未提交。问题已保留，请等当前回答结束后再提交。'],
     ])
     const lifecycleLabels = {
@@ -118,7 +121,7 @@ window.__ModuleLoader__.load({
     }
     const lifecycleNextSteps = {
       stopping: '排队追问会保留，请核对本轮状态。',
-      ending: '侧聊记录会保留。请核对状态，或继续结束并归档。',
+      ending: '侧边聊天记录会保留。请核对状态，或继续结束并归档。',
       restoring: '归档记录会保留，请核对恢复状态。',
     }
     const lifecycleOutcomes = new Map([
@@ -126,12 +129,12 @@ window.__ModuleLoader__.load({
       ['已停止本轮，已排队追问按宿主规则保留', '已停止本轮，排队追问可继续'],
       ['本轮已结束', '本轮已结束'],
       ['宿主已确认该轮结束', '本轮已结束'],
-      ['已恢复原侧聊会话', '已恢复原侧聊会话'],
+      ['已恢复原侧聊会话', '已恢复原侧边聊天会话'],
     ])
     const lifecycleFailures = {
-      lifecycleState: '暂时无法核对侧聊状态。记录会保留，请稍后核对状态。',
+      lifecycleState: '暂时无法核对侧边聊天状态。记录会保留，请稍后核对状态。',
       stopTurn: '暂时无法确认本轮是否停止。排队追问会保留，请核对状态。',
-      endSidechat: '暂时无法确认归档结果。侧聊记录会保留，请核对状态。',
+      endSidechat: '暂时无法确认归档结果。侧边聊天记录会保留，请核对状态。',
       restoreSidechat: '暂时无法确认恢复结果。记录会保留，请核对状态。',
     }
     const createUnknown = '创建未确认。草稿已保留，请核对创建状态。'
@@ -255,27 +258,258 @@ window.__ModuleLoader__.load({
         margin: 'auto', color: 'var(--dsw-alias-label-tertiary, #8a8a85)',
         fontSize: 13, textAlign: 'center',
       },
-      draftComposer: {
-        margin: 12, padding: 10, display: 'flex', flexDirection: 'column', gap: 8,
-        borderRadius: 12, border: '1px solid var(--dsw-alias-border-l3, #888)',
-        background: 'var(--dsw-alias-bg-layer-1, Canvas)',
-      },
-      draftInput: {
-        width: '100%', minHeight: 64, border: 0, resize: 'vertical',
-        background: 'transparent', color: 'var(--dsw-alias-label-primary)', font: 'inherit', fontSize: 14,
-        boxSizing: 'border-box',
-      },
       draftFooter: {
         display: 'flex', alignItems: 'center', gap: 8, flexWrap: 'wrap',
       },
-      followupInput: {
-        boxSizing: 'border-box', width: '100%', minWidth: 0,
-        display: 'block', fieldSizing: 'content', minBlockSize: '2.5em', maxBlockSize: 'min(10em, 30dvh)',
-        margin: 0, padding: '3px', border: 0, resize: 'none', overflowY: 'auto',
-        background: 'transparent', color: 'var(--dsw-alias-label-primary, CanvasText)',
-        font: 'inherit', fontSize: 14, lineHeight: 1.5,
-      },
     }
+
+    const composerCss = `
+      .dsh-sc-inbox { flex: 0 1 auto; min-height: 0; min-width: 0; max-block-size: min(30dvh, 17rem); overflow-y: auto; overflow-wrap: anywhere; }
+      .dsh-sc-transfer, .dsh-sc-receipts { min-width: 0; padding: 4px 8px; font: inherit; font-size: 12px; }
+      .dsh-sc-receipts summary { cursor: pointer; }
+      .dsh-sc-receipts pre { white-space: pre-wrap; font: inherit; margin: 4px 0; }
+      .dsh-sc-delivery-dialog[open] { display: grid; grid-template-rows: auto minmax(0, 1fr) auto; max-height: calc(100dvh - 24px); }
+      .dsh-sc-transfer-review { display: grid; gap: 6px; }
+      .dsh-sc-transfer-review select, .dsh-sc-transfer-review textarea { font: inherit; color: inherit; background: var(--dsw-alias-bg-l1, Canvas); max-width: 100%; }
+      .dsh-sc-transfer-review pre { white-space: pre-wrap; overflow-wrap: anywhere; font: inherit; margin: 0; }
+      .dsh-sc-transfer-actions { display: flex; flex-wrap: wrap; gap: 6px; }
+      .dsh-sidechat-composer, .dsh-sc-status-wrap {
+        --dsh-sc-composer-margin: 12px;
+        --dsh-sc-composer-padding: 10px;
+        --dsh-sc-composer-border: 1px;
+      }
+      .dsh-sc-status-wrap { container-type: inline-size; min-width: 0; flex: none; color: var(--dsw-alias-label-secondary); font: inherit; font-size: 12px; padding-block: 2px; }
+      .dsh-sc-status-wide, .dsh-sc-status-toggle, .dsh-sc-status-details {
+        margin-inline: calc(var(--dsh-sc-composer-margin) + var(--dsh-sc-composer-padding) + var(--dsh-sc-composer-border));
+      }
+      .dsh-sc-status-wide { display: flex; align-items: center; gap: 10px; min-width: 0; }
+      .dsh-sc-status-wide > :first-child { margin-inline-end: auto; }
+      .dsh-sc-status-wide span { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+      .dsh-sc-status-toggle { display: none; background: transparent; border: 0; color: inherit; font: inherit; padding: 3px 5px; cursor: pointer; }
+      .dsh-sc-status-details { display: none; overflow-wrap: anywhere; }
+      .dsh-sc-status-wrap :focus-visible { outline: 2px solid var(--dsw-focus-ring-color, Highlight); outline-offset: -2px; border-radius: 4px; }
+      @container (max-width: 396px) {
+        .dsh-sc-status-wide { display: none; }
+        .dsh-sc-status-toggle, .dsh-sc-status-details { display: block; }
+      }
+      .dsh-sidechat-composer {
+        box-sizing: border-box;
+        display: flex;
+        flex: none;
+        flex-direction: column;
+        min-width: 0;
+        margin: 10px var(--dsh-sc-composer-margin) 12px;
+        padding: 8px var(--dsh-sc-composer-padding);
+        gap: 8px;
+        border: var(--dsh-sc-composer-border) solid var(--dsw-alias-border-l2, GrayText);
+        border-radius: var(--dsw-radius-panel, 12px);
+        background: var(--dsw-specific-input-major, Canvas);
+        box-shadow: var(--dsw-elevation-soft);
+        font-size: var(--dsh-content-font-size, 14px);
+        line-height: calc(24px + var(--dsh-content-font-delta, 0px));
+      }
+      .dsh-sidechat-composer:focus-within {
+        outline: var(--dsw-focus-ring-width, 2px) solid var(--dsw-focus-ring-color, Highlight);
+        outline-offset: 2px;
+      }
+      .dsh-sidechat-editor {
+        position: relative;
+        min-width: 0;
+        border-radius: inherit;
+      }
+      .dsh-sidechat-focused-placeholder { display: none; }
+      /* Chromium clips focused textarea placeholders even with text-overflow: ellipsis. */
+      .dsh-sidechat-composer-input:focus::placeholder { -webkit-text-fill-color: transparent; }
+      .dsh-sidechat-composer-input:focus:placeholder-shown + .dsh-sidechat-focused-placeholder {
+        display: block;
+        position: absolute;
+        inset: 3px 4px auto 3px;
+        color: var(--dsw-alias-label-caption);
+        white-space: nowrap;
+        overflow: hidden;
+        text-overflow: ellipsis;
+        pointer-events: none;
+      }
+      .dsh-sidechat-composer-input {
+        box-sizing: border-box;
+        display: block;
+        width: 100%;
+        min-width: 0;
+        field-sizing: content;
+        min-block-size: 2.65em;
+        max-block-size: min(12em, 30dvh);
+        margin: 0;
+        padding: 3px 4px 4px 3px;
+        border: 0;
+        border-radius: inherit;
+        outline: 0;
+        resize: none;
+        overflow-y: auto;
+        color: var(--dsw-alias-label-primary, CanvasText);
+        background: transparent;
+        font: inherit;
+      }
+      .dsh-sidechat-composer-input:placeholder-shown {
+        white-space: nowrap;
+        text-overflow: ellipsis;
+      }
+      .dsh-sidechat-composer-input::placeholder {
+        opacity: 1;
+        color: var(--dsw-alias-label-caption);
+        white-space: nowrap;
+        overflow: hidden;
+        text-overflow: ellipsis;
+      }
+      .dsh-sidechat-tab-icon {
+        display: inline-flex;
+        align-items: center;
+        justify-content: center;
+        flex: 0 0 14px;
+        width: 14px;
+        height: 14px;
+      }
+      .dsh-sidechat-tab-activity {
+        width: 10px;
+        height: 10px;
+        border-radius: 50%;
+        background: var(--dsw-alias-label-secondary);
+        animation: dsh-sidechat-pulse 1s ease-in-out infinite alternate;
+      }
+      @keyframes dsh-sidechat-pulse { from { opacity: .4; } to { opacity: 1; } }
+      @media (prefers-reduced-motion: reduce) {
+        .dsh-sidechat-tab-activity { animation: none; opacity: .85; }
+      }
+      .dsh-sidechat-composer-footer {
+        display: flex;
+        align-items: center;
+        gap: 8px;
+        min-width: 0;
+      }
+      .dsh-sidechat-composer-status {
+        flex: 1;
+        min-width: 0;
+        overflow-wrap: anywhere;
+        color: var(--dsw-alias-label-secondary, CanvasText);
+        font-size: 12px;
+        line-height: 18px;
+      }
+      .dsh-sidechat-composer-tools {
+        display: grid;
+        place-items: center;
+        flex: none;
+        width: 28px;
+        height: 28px;
+        padding: 0;
+        border: 0;
+        border-radius: 50%;
+        color: var(--dsw-alias-label-primary, CanvasText);
+        background: var(--dsw-specific-selector, transparent);
+        cursor: pointer;
+      }
+      .dsh-sidechat-composer-tools:hover:not(:disabled) {
+        background: var(--dsw-alias-interactive-bg-hover-solid, var(--dsw-specific-selector));
+      }
+      .dsh-sidechat-composer-tools:disabled {
+        opacity: .5;
+        cursor: default;
+      }
+      .dsh-sidechat-composer-submit {
+        flex: none;
+        min-height: 28px;
+        padding: 2px 10px;
+        border: 0;
+        border-radius: 999px;
+        color: var(--dsw-alias-label-on-color, white);
+        background: var(--dsw-alias-button-info-fill, Highlight);
+        font: inherit;
+        font-size: 12px;
+        font-weight: 600;
+        white-space: nowrap;
+        cursor: pointer;
+      }
+      .dsh-sidechat-composer-submit:hover:not(:disabled) {
+        background: var(--dsw-alias-button-info-hover, Highlight);
+      }
+      .dsh-sidechat-composer-submit:disabled {
+        opacity: .4;
+        cursor: default;
+      }
+      .dsh-sidechat-composer-tools:focus-visible {
+        outline: var(--dsw-focus-ring-width, 2px) solid var(--dsw-focus-ring-color, Highlight);
+        outline-offset: 2px;
+      }
+      .dsh-sidechat-tools-notes {
+        max-width: min(224px, calc(100vw - 32px));
+        padding: 4px 8px;
+        color: var(--dsw-alias-label-secondary, CanvasText);
+        font-size: 12px;
+        line-height: 18px;
+        white-space: normal;
+        overflow-wrap: anywhere;
+      }
+      .dsh-sidechat-file-list {
+        display: flex;
+        flex-wrap: wrap;
+        gap: 4px;
+        max-block-size: min(6rem, 16dvh);
+        overflow-y: auto;
+      }
+      .dsh-sidechat-file-reference {
+        display: inline-flex;
+        align-items: center;
+        gap: 6px;
+        min-width: 0;
+        max-width: 100%;
+        padding: 2px 5px 2px 8px;
+        border: 1px solid var(--dsw-alias-border-l2, GrayText);
+        border-radius: var(--dsw-radius-md, 8px);
+        background: var(--dsw-alias-interactive-bg-hover, Canvas);
+        font-size: 12px;
+        line-height: 18px;
+      }
+      .dsh-sidechat-file-reference > span {
+        min-width: 0;
+        overflow: hidden;
+        text-overflow: ellipsis;
+        white-space: nowrap;
+      }
+      .dsh-sidechat-file-reference button {
+        padding: 0 4px;
+        color: inherit;
+        background: transparent;
+        border: 0;
+        border-radius: 4px;
+        font: inherit;
+        cursor: pointer;
+      }
+      .dsh-sidechat-file-reference button:hover:not(:disabled) {
+        background: var(--dsw-alias-interactive-bg-hover-solid, Canvas);
+      }
+      .dsh-sidechat-history-button.dsh-sidechat-history-button {
+        flex: none;
+        min-width: 26px;
+        min-height: 26px;
+        padding-inline: 9px;
+        border: 1px solid var(--dsw-alias-border-l2, GrayText);
+        border-radius: 999px;
+        background: transparent;
+        color: var(--dsw-alias-label-secondary, CanvasText);
+        font-size: 13px;
+        font-weight: 500;
+        line-height: 20px;
+        white-space: nowrap;
+      }
+      .dsh-sidechat-history-button.dsh-sidechat-history-button:hover {
+        background: var(--dsw-alias-interactive-bg-hover, Canvas);
+        color: var(--dsw-alias-label-primary, CanvasText);
+      }
+      .dsh-sidechat-history-icon { display: none; }
+      @container (max-width: 240px) {
+        .dsh-sidechat-history-button.dsh-sidechat-history-button { padding-inline: 5px; }
+        .dsh-sidechat-history-icon { display: inline-flex; }
+        .dsh-sidechat-history-label { display: none; }
+      }
+    `
 
     function waitForAbort(signal) {
       if (signal.aborted) return Promise.resolve()
@@ -313,7 +547,7 @@ window.__ModuleLoader__.load({
     class SidechatNotice extends Error {}
 
     function notice(error, fallback) {
-      return error instanceof SidechatNotice ? error.message : fallback
+      return error instanceof SidechatNotice ? error.message.replaceAll('侧聊', '侧边聊天') : fallback
     }
 
     async function rpc(method, payload = {}) {
@@ -369,7 +603,7 @@ window.__ModuleLoader__.load({
         const record = await rpc(method, {
           sidechatId, childId, sourceSessionId: parentId, ...details,
         })
-        if (typeof record?.lifecycle !== 'string') throw new Error('宿主未返回侧聊状态。')
+        if (typeof record?.lifecycle !== 'string') throw new Error('宿主未返回侧边聊天状态。')
         if (lifecycles.get(sidechatId) === request) setLifecycle(sidechatId, { record })
       } catch (error) {
         if (lifecycles.get(sidechatId) === request) {
@@ -430,18 +664,79 @@ window.__ModuleLoader__.load({
       return open
     }
 
-    function openDraft(sourceSessionId, quote, options) {
+    const draftTitlePrefix = '侧边聊天 '
+
+    function draftInTab(tab) {
+      if (tab.kind !== 'sidechat') return
+      const parsed = parseAddress(tab.contentId)
+      if (parsed?.kind !== 'draft') return
+      const draft = drafts.get(parsed.sidechatId)
+      if (draft?.sourceSessionId === tab.sessionId) return draft
+    }
+
+    function draftNumber(title) {
+      const number = Number(/^(?:侧边聊天|侧聊) ([1-9]\d*)$/.exec(title)?.[1])
+      return Number.isSafeInteger(number) ? number : undefined
+    }
+
+    function firstAvailableNumber(used) {
+      let number = 1
+      while (used.has(number)) number += 1
+      return number
+    }
+
+    function nextDraftTitle(sourceSessionId, replaceTab) {
+      const used = new Set()
+      for (const tab of currentCtx.sidebarRight.openTabs.getSnapshot()) {
+        if (tab.sessionId !== sourceSessionId || tab.tabId === replaceTab) continue
+        const number = draftNumber(draftInTab(tab)?.title)
+        if (number !== undefined) used.add(number)
+      }
+      return draftTitlePrefix + firstAvailableNumber(used)
+    }
+
+    function restoreOpenDraftTitles() {
+      const bySource = new Map()
+      for (const tab of currentCtx.sidebarRight.openTabs.getSnapshot()) {
+        const draft = draftInTab(tab)
+        if (draft === undefined) continue
+        if (!bySource.has(tab.sessionId)) bySource.set(tab.sessionId, new Set())
+        bySource.get(tab.sessionId).add(draft)
+      }
+      let changed = false
+      for (const opened of bySource.values()) {
+        const used = new Set()
+        const missingNumbers = []
+        for (const draft of opened) {
+          const number = draftNumber(draft.title)
+          if (number === undefined || used.has(number)) {
+            missingNumbers.push(draft)
+            continue
+          }
+          used.add(number)
+          const title = draftTitlePrefix + number
+          if (draft.title !== title) {
+            draft.title = title
+            changed = true
+          }
+        }
+        for (const draft of missingNumbers) {
+          const number = firstAvailableNumber(used)
+          used.add(number)
+          draft.title = draftTitlePrefix + number
+          changed = true
+        }
+      }
+      if (changed) persistDrafts()
+    }
+
+    function openDraft(sourceSessionId, quote, options, carried) {
       const sidechatId = uuid()
-      const seqKey = 'dsh-sidechat:seq:' + window.location.origin + ':' + sourceSessionId
-      let seq = 1
-      try {
-        seq = Number(window.localStorage.getItem(seqKey) ?? '0') + 1
-        window.localStorage.setItem(seqKey, String(seq))
-      } catch {}
-      const title = '侧聊 ' + seq
+      const title = nextDraftTitle(sourceSessionId, options?.replaceTab)
       const draft = {
         kind: 'draft', sidechatId, sourceSessionId, quote: quote ?? '',
-        title, question: '',
+        title, question: carried?.question ?? '',
+        fileReferences: carried?.fileReferences ?? [],
       }
       drafts.set(sidechatId, draft)
       persistDrafts()
@@ -453,7 +748,7 @@ window.__ModuleLoader__.load({
     function rememberChild({ childId, parentSessionId, sidechatId, title }) {
       childParents.set(childId, { sidechatId, parentSessionId })
       if (typeof title === 'string' && title.trim() !== '') {
-        childTitles.set(childId, displayTitle(title, '侧聊'))
+        childTitles.set(childId, displayTitle(title, '侧边聊天'))
         persistChildTitles()
       }
     }
@@ -472,31 +767,42 @@ window.__ModuleLoader__.load({
       persistPending()
     }
 
-    function insertPendingDraftQuotes(sessionId) {
+    const joinedDraft = '已加入主会话草稿（未发送）'
+    const existingDraft = '主会话草稿中已有这段引用（未发送）'
+    const stagedDraft = '已暂存，尚未写入。请在本窗口退出前取回。'
+    function draftNotice(actorId, message) {
+      if (message) draftNotices.set(actorId, message)
+      else draftNotices.delete(actorId)
+      for (const listener of pendingListeners) listener()
+    }
+
+    function insertPendingDraftQuotes(sessionId, actorId = sessionId) {
       const pending = pendingDrafts.get(sessionId)
       if (pending === undefined) return
       let count = 0
+      let inserted = false
       let input
       try {
         input = getDraftInput(sessionId)
-        if (input === undefined) return
         for (const text of pending) {
           const normalized = text.replace(/\r\n?/g, '\n')
-          const hasQuote = input.draftSnapshot?.quotes?.some(quote => quote.text === normalized)
-          if (!hasQuote && input.insertQuote(text) !== true) break
+          const hasQuote = input?.draftSnapshot?.quotes?.some(quote => quote.text === normalized)
+          if (!hasQuote) {
+            if (input?.insertQuote(text) !== true) break
+            inserted = true
+          }
           count += 1
         }
       } catch {}
-      if (count === 0) return
       if (count === pending.length) pendingDrafts.delete(sessionId)
-      else pendingDrafts.set(sessionId, pending.slice(count))
+      else if (count > 0) pendingDrafts.set(sessionId, pending.slice(count))
       persistPending()
-      try { input.notify('info', '已加入主会话草稿（未发送）') } catch {}
+      draftNotice(actorId, count < pending.length ? stagedDraft : inserted ? joinedDraft : existingDraft)
     }
 
-    function insertDraft(sessionId, text) {
+    function insertDraft(sessionId, text, actorId = sessionId) {
       queueDraftQuote(sessionId, text)
-      insertPendingDraftQuotes(sessionId)
+      insertPendingDraftQuotes(sessionId, actorId)
     }
 
     function subscribeToPending(listener) {
@@ -545,12 +851,12 @@ window.__ModuleLoader__.load({
       notifyDeliveryListeners()
     }
 
-    function previewDelivery(child, childId, selectedText) {
+    function previewDelivery(child, childId, selectedText, trigger) {
       const text = selectedText.trim()
       if (text === '' || !sidechatWritable(child.sidechatId)) return
       const current = matchingDelivery(child.sidechatId, text)
       if (current !== undefined) {
-        openDeliveryDialog(current)
+        openDeliveryDialog(current, trigger)
         return
       }
       const target = currentCtx.sessions.list.getSnapshot().byId[child.parentSessionId]
@@ -558,17 +864,16 @@ window.__ModuleLoader__.load({
         sidechatId: child.sidechatId, childId, targetSessionId: child.parentSessionId,
         targetTitle: target?.displayTitle || target?.title || '来源主会话',
         messageId: uuid(), text, status: 'preview',
-      })
+      }, trigger)
     }
 
-    function openDeliveryDialog(initial) {
+    function openDeliveryDialog(initial, trigger) {
       deliveryDialog?.close()
       const dialog = document.createElement('dialog')
       dialog.setAttribute('aria-labelledby', 'dsh-sidechat-delivery-title')
       Object.assign(dialog.style, styles.dialog)
       let attempt = initial
       let closed = false
-      let closeButton
       let feedback = ''
       const hints = {
         'not-sent': '回传尚未发出。内容已保留，可以重试。',
@@ -587,49 +892,48 @@ window.__ModuleLoader__.load({
         node.addEventListener('click', onClick)
         return node
       }
+      dialog.className = 'dsh-sc-delivery-dialog'
+      const title = element('h2', '发送到主会话', styles.dialogTitle)
+      title.id = 'dsh-sidechat-delivery-title'
+      const target = element('strong', initial.targetTitle ?? '来源主会话', { overflowWrap: 'anywhere' })
+      target.title = initial.targetSessionId
+      const content = element('div', undefined, { minHeight: '0', overflowY: 'auto' })
+      content.tabIndex = 0
+      const state = element('p')
+      state.setAttribute('role', 'status')
+      const label = element('div', '发送内容')
+      const body = element('pre', undefined, { whiteSpace: 'pre-wrap', overflowWrap: 'anywhere',
+        padding: '8px', margin: '4px 0', font: 'inherit', border: '1px solid var(--dsw-alias-border-l3)', borderRadius: '8px' })
+      const note = element('p')
+      content.append(element('div', '目标会话'), target, state, label, body, note)
+      const actions = element('div', undefined, styles.dialogActions)
+      const closeButton = button('取消', () => dialog.close())
+      closeButton.autofocus = true
+      const action = button('', () => void update(['preview', 'not-sent'].includes(attempt.status)))
+      actions.append(closeButton, action)
+      dialog.append(title, content, actions)
       const render = () => {
         if (closed) return
-        const title = element('h2', '发送到主会话', styles.dialogTitle)
-        title.id = 'dsh-sidechat-delivery-title'
-        const targetTitle = element('strong', attempt.targetTitle ?? '来源主会话', { overflowWrap: 'anywhere' })
-        targetTitle.title = attempt.targetSessionId
-        const target = element('div', undefined, { display: 'grid', gap: '3px', marginBottom: '12px' })
-        target.append(element('span', '目标会话'), targetTitle)
         const busy = sendingDeliveries.has(attempt.sidechatId)
-        const state = element('p', busy ? '正在处理…' : deliveryLabels[attempt.status], { margin: '0 0 6px', fontWeight: '600' })
-        state.setAttribute('role', 'status')
-        const actions = element('div', undefined, styles.dialogActions)
-        closeButton = button(attempt.status === 'preview' ? '取消' : '关闭', () => dialog.close())
-        closeButton.autofocus = true
-        actions.append(closeButton)
-        const canSend = (attempt.status === 'preview' || attempt.status === 'not-sent')
-          && Boolean(attempt.text) && sidechatWritable(attempt.sidechatId)
-        if (canSend || attempt.status === 'queued' || attempt.status === 'unknown') {
-          const action = button(
-            canSend ? (attempt.status === 'preview' ? '确认发送' : '重试发送') : '核对状态',
-            () => void update(canSend),
-            canSend ? styles.send : styles.toolbarButton,
-          )
-          action.disabled = busy
-          actions.append(action)
-        }
-        dialog.replaceChildren(title, target)
-        if (busy || attempt.status !== 'preview') dialog.append(state)
-        if (attempt.text) {
-          dialog.append(element('div', '发送内容'))
-          const body = element('pre', '【侧聊回传】\n' + attempt.text, {
-            whiteSpace: 'pre-wrap', overflowWrap: 'anywhere', maxHeight: 'min(320px, 45vh)',
-            overflow: 'auto', padding: '10px', margin: '8px 0', font: 'inherit',
-            border: '1px solid var(--dsw-alias-border-l3, #888)', borderRadius: '8px',
-          })
-          body.tabIndex = 0
-          dialog.append(body)
-        }
+        closeButton.textContent = attempt.status === 'preview' ? '取消' : '关闭'
+        const canSend = ['preview', 'not-sent'].includes(attempt.status) && !!attempt.text && sidechatWritable(attempt.sidechatId)
+        const canCheck = ['queued', 'unknown'].includes(attempt.status)
+        if (document.activeElement === action && (busy || !(canSend || canCheck))) closeButton.focus()
+        action.hidden = !(canSend || canCheck)
+        action.disabled = busy
+        action.textContent = canSend ? (attempt.status === 'preview' ? '确认发送' : '重试发送') : '核对状态'
+        Object.assign(action.style, canSend ? styles.send : styles.toolbarButton)
+        const message = busy ? '正在处理…' : deliveryLabels[attempt.status]
+        state.hidden = !message
+        state.textContent = message ?? ''
+        body.hidden = label.hidden = !attempt.text
+        const fullText = attempt.text ? '【侧边聊天回传】\n' + attempt.text : ''
+        if (body.textContent !== fullText) body.textContent = fullText
         const retryNote = attempt.status === 'not-sent' ? deliveryRetryNotes.get(attempt.message) : undefined
         const detail = busy ? '' : (feedback || retryNote || (attempt.status === 'preview' && !canSend
-          ? '侧聊当前只读，无法发送。' : hints[attempt.status]))
-        if (detail) dialog.append(element('p', detail))
-        dialog.append(actions)
+          ? '侧边聊天当前只读，无法发送。' : hints[attempt.status]))
+        note.hidden = !detail
+        note.textContent = detail ?? ''
       }
       const update = async send => {
         if (sendingDeliveries.has(attempt.sidechatId)) return
@@ -662,7 +966,6 @@ window.__ModuleLoader__.load({
           sendingDeliveries.delete(attempt.sidechatId)
           notifyDeliveryListeners()
           render()
-          if (!closed && dialog.open) closeButton.focus()
         }
       }
       const unsubscribe = subscribeToDeliveries(() => {
@@ -674,12 +977,34 @@ window.__ModuleLoader__.load({
         render()
       })
       const unsubscribeLifecycle = subscribeToLifecycle(render)
+      const keepFocus = () => {
+        if (dialog.open && deliveryDialog === dialog && !dialog.contains(document.activeElement)) {
+          closeButton.focus({ preventScroll: true })
+        }
+      }
+      const afterLayout = () => window.requestAnimationFrame(keepFocus)
+      document.addEventListener('focusin', keepFocus)
+      window.addEventListener('resize', afterLayout)
+      window.addEventListener('focus', afterLayout)
       dialog.addEventListener('close', () => {
         closed = true
         unsubscribe()
         unsubscribeLifecycle()
+        document.removeEventListener('focusin', keepFocus)
+        window.removeEventListener('resize', afterLayout)
+        window.removeEventListener('focus', afterLayout)
         dialog.remove()
-        if (deliveryDialog === dialog) deliveryDialog = undefined
+        if (deliveryDialog === dialog) {
+          deliveryDialog = undefined
+          window.requestAnimationFrame(() => {
+            if (deliveryDialog || document.querySelector('dialog[open]')) return
+            const child = document.querySelector('[data-sidechat-child="' + CSS.escape(initial.childId) + '"]')
+            const source = document.querySelector('[data-conversation-session="' + CSS.escape(initial.targetSessionId) + '"]')
+            const fallback = [trigger, child?.querySelector('[data-sidechat-input="followup"] textarea'),
+              child?.querySelector('button:not(:disabled)'), source?.querySelector('[data-composer-input=true]')]
+            fallback.find(node => node?.isConnected && node.getClientRects().length && !node.closest('[hidden],[inert]'))?.focus({ preventScroll: true })
+          })
+        }
       }, { once: true })
       deliveryDialog = dialog
       render()
@@ -692,16 +1017,29 @@ window.__ModuleLoader__.load({
       const attempt = React.useSyncExternalStore(subscribeToDeliveries, () => latestDeliveries.get(sidechatId))
       if (attempt === undefined) return null
       const status = sendingDeliveries.has(sidechatId) ? '正在处理…' : deliveryLabels[attempt.status]
-      return { id: 'delivery', label: `回传 · ${status}`, onClick: () => openDeliveryDialog(attempt) }
+      return { id: 'delivery', label: `回传 · ${status}`, onClick: trigger => openDeliveryDialog(attempt, trigger) }
     }
 
-    function PendingDraftButton({ sessionId }) {
+    function DraftNotice({ sessionId, actorId = sessionId }) {
       const count = React.useSyncExternalStore(subscribeToPending, () => pendingDrafts.get(sessionId)?.length ?? 0)
-      if (count === 0) return null
-      return h('button', {
-        type: 'button', style: styles.composerEntry,
-        onClick: () => insertPendingDraftQuotes(sessionId),
-      }, `加入草稿 · ${count} 条待处理`)
+      const message = React.useSyncExternalStore(subscribeToPending, () => draftNotices.get(actorId))
+      const source = sessionId === actorId
+      const pending = count > 0 && (source || message === stagedDraft)
+      const status = pending ? stagedDraft : message === stagedDraft ? '' : message
+      if (!status) return null
+      const recover = async () => {
+        if (!source) {
+          try { await currentCtx.uiWorkspace.openSession(sessionId) }
+          catch { draftNotice(actorId, stagedDraft); return }
+        }
+        insertPendingDraftQuotes(sessionId, actorId)
+      }
+      return h('div', { className: 'dsh-sc-draft-notice', 'aria-label': '主会话草稿', style: { ...styles.closeNotice, flexWrap: 'wrap' } },
+        h('span', { role: 'status' }, status),
+        pending && h('button', { type: 'button', style: styles.toolbarButton, onClick: recover },
+          source ? `取回到主会话草稿（${count}）` : '返回来源并取回'),
+        !pending && h('button', { type: 'button', 'aria-label': '关闭草稿提示', style: styles.composerEntry,
+          onClick: () => draftNotice(actorId, null) }, '×'))
     }
 
     function menuButton(label, onClick, disabled = false) {
@@ -734,8 +1072,8 @@ window.__ModuleLoader__.load({
       }
       if (child !== undefined) {
         if (!sidechatWritable(child.sidechatId)) return null
-        return h('div', { style: styles.menu, role: 'menu', 'aria-label': '侧聊操作' },
-          menuButton('加入当前侧聊输入框', () => {
+        return h('div', { style: styles.menu, role: 'menu', 'aria-label': '侧边聊天操作' },
+          menuButton('加入当前侧边聊天输入框', () => {
             const input = followupInputs.get(props.sessionId)
             if (!sidechatWritable(child.sidechatId) || !input?.canQuote()) return
             props.clearSelection(); props.dismiss()
@@ -744,17 +1082,18 @@ window.__ModuleLoader__.load({
           menuButton('加入主会话草稿', () => {
             props.clearSelection(); props.dismiss()
             if (!sidechatWritable(child.sidechatId)) return
-            insertDraft(child.parentSessionId, text)
+            insertDraft(child.parentSessionId, text, props.sessionId)
           }),
-          menuButton('发送到主会话…', () => {
+          menuButton('发送到主会话…', event => {
+            const trigger = event.currentTarget
             props.clearSelection(); props.dismiss()
-            previewDelivery(child, props.sessionId, text)
+            previewDelivery(child, props.sessionId, text, trigger)
           }),
         )
       }
-      return h('div', { style: styles.menu, role: 'menu', 'aria-label': '侧聊操作' },
+      return h('div', { style: styles.menu, role: 'menu', 'aria-label': '侧边聊天操作' },
         menuButton('加入主会话输入框', quote),
-        menuButton('引用并新建侧聊', () => {
+        menuButton('引用并新建侧边聊天', () => {
           props.clearSelection(); props.dismiss()
           openDraft(props.sessionId, text)
         }),
@@ -770,11 +1109,10 @@ window.__ModuleLoader__.load({
         try {
           openDraft(await resolveSource(props.sessionId))
         } catch (error) {
-          setError(notice(error, '暂时无法新建侧聊，请在来源会话中重试。'))
+          setError(notice(error, '暂时无法新建侧边聊天，请在来源会话中重试。'))
         }
       }
       return h(React.Fragment, null,
-        h(PendingDraftButton, { sessionId: props.sessionId }),
         h('button', {
           type: 'button',
           style: styles.composerEntry,
@@ -784,6 +1122,282 @@ window.__ModuleLoader__.load({
       )
     }
 
+    function referencePaths(value) {
+      return Array.isArray(value) ? value.filter(path => typeof path === 'string'
+        && /^(?:[a-z]:[\\/]|\\\\)/i.test(path) && !/["\u0000-\u001f\u007f-\u009f]/u.test(path)) : []
+    }
+
+    function appendFileReferences(question, paths) {
+      if (paths.length === 0) return question
+      const mentions = paths.map(path => /\s/u.test(path) ? '@"' + path + '"' : '@' + path)
+      return question + '\n\n' + mentions.join(' ')
+    }
+
+    function draftHasContent(draft) {
+      return Boolean(draft.question?.trim() || draft.quote || referencePaths(draft.fileReferences).length)
+    }
+
+    function ComposerTools({ disabled, onAdd, onNotice }) {
+      const [open, setOpen] = useState(false)
+      const picker = React.useRef(null)
+      const trigger = React.useRef(null)
+      const label = '添加文件或调用指令'
+      const pathFor = window.__DSH_HOST_PATHS__?.pathFor
+      return h(React.Fragment, null,
+        h(Menu, {
+          open: open && !disabled, onClose: () => setOpen(false),
+          portal: true, side: 'top', autoFocus: true,
+          returnFocus: () => trigger.current,
+          anchor: h(Tooltip, { label, side: 'top', delayMs: 400, portal: true, disabled: open },
+            h('button', {
+              type: 'button', ref: trigger, className: 'dsh-sidechat-composer-tools',
+              'aria-label': label, 'aria-haspopup': 'menu', 'aria-expanded': open && !disabled, disabled,
+              onClick: () => setOpen(value => !value),
+            }, h(IconPlusOutlineMedium, { size: 14 }))),
+        },
+        h(MenuItemButton, {
+          disabled: typeof pathFor !== 'function',
+          onSelect: () => {
+            setOpen(false)
+            picker.current?.click()
+          },
+        }, '引用文件路径'),
+        h(MenuItemButton, { disabled: true }, '上传附件'),
+        h(MenuItemButton, { disabled: true }, '调用指令'),
+        h('div', { role: 'note', className: 'dsh-sidechat-tools-notes' },
+          '可引用文件路径。当前侧边聊天暂不支持上传附件或调用指令。')),
+        h('input', {
+          ref: picker, type: 'file', hidden: true, multiple: true, disabled, 'data-sidechat-file-picker': '',
+          onChange: event => {
+            const files = Array.from(event.currentTarget.files ?? [])
+            event.currentTarget.value = ''
+            if (disabled || files.length === 0) return
+            const paths = referencePaths(files.map(file => {
+              try { return window.__DSH_HOST_PATHS__?.pathFor(file) } catch { return undefined }
+            }))
+            if (paths.length > 0) onAdd(paths)
+            onNotice(paths.length === files.length ? '' : '部分所选文件的路径不可用。输入的内容已保留。')
+          },
+        }),
+      )
+    }
+
+    const handoffLabels = { pending: '待确认', 'not-sent': '未发出', unknown: '结果待核对', queued: '已入队', received: '已收到', cancelled: '已取消' }
+
+    function HandoffRow({ row, refresh }) {
+      const [editing, setEditing] = useState(false)
+      const [preview, setPreview] = useState(false)
+      const [text, setText] = useState(row.text)
+      const [target, setTarget] = useState(row.targetId ?? (row.direction === 'to-source' ? row.sourceId : ''))
+      const [noticeText, setNotice] = useState('')
+      const [busy, setBusy] = useState(false)
+      const submitting = React.useRef(false)
+      const review = React.useRef(null)
+      React.useLayoutEffect(() => {
+        if (editing) review.current?.querySelector('button')?.focus({ preventScroll: true })
+      }, [editing, preview])
+      const writable = ['pending', 'not-sent'].includes(row.status)
+      const toSource = row.direction === 'to-source'
+      const sourceSummary = currentCtx.sessions.list.getSnapshot().byId[row.sourceId]
+      const title = option => toSource ? sourceSummary?.displayTitle || sourceSummary?.title || option.title : option.title
+      const selected = row.choices.find(item => item.id === target)
+      const action = async (method, event) => {
+        if (!event.nativeEvent.isTrusted || submitting.current || !event.currentTarget.isConnected
+          || event.currentTarget.closest('[hidden],[inert]')) return
+        submitting.current = true
+        setBusy(true)
+        try {
+          const result = await rpc(method, { id: row.id, actorId: row.actorId, sourceId: row.sourceId,
+            revision: row.revision, targetId: target, text: text.trim() })
+          setNotice(handoffLabels[result.status])
+          setEditing(false)
+          setPreview(false)
+        } catch (error) { setNotice(notice(error, '请核对原转交记录。')) }
+        finally { await refresh(); submitting.current = false; setBusy(false) }
+      }
+      const addDraft = () => {
+        const body = row.prefix + text.trim()
+        if (toSource) {
+          insertDraft(row.sourceId, body, row.actorId)
+          setNotice('')
+          return
+        }
+        else {
+          const input = followupInputs.get(target)
+          if (!input?.canQuote()) { setNotice('请先打开目标侧边聊天的可编辑输入框。'); return }
+          input.addQuote(body)
+        }
+        setNotice('已加入目标草稿，尚未发送')
+      }
+      const btn = (label, fn, disabled = false) => h(Button, { type: 'button', size: 'sm', disabled: busy || disabled, onClick: fn }, label)
+      return h('section', { className: 'dsh-sc-transfer', 'aria-label': 'Agent 转交建议', 'data-sidechat-handoff': row.id },
+        h('div', { role: 'status' }, '转交建议 · ' + handoffLabels[row.status]),
+        !editing && writable && h('div', { style: { whiteSpace: 'nowrap', overflow: 'hidden', textOverflow: 'ellipsis' } }, row.text),
+        !editing && writable && btn('查看转交建议', () => { setEditing(true); setPreview(false); setNotice('') }),
+        editing && writable && h('div', { className: 'dsh-sc-transfer-review', ref: review,
+          onKeyDown: e => {
+            if (e.key !== 'Escape' || busy) return
+            e.preventDefault()
+            e.stopPropagation()
+            if (preview) setPreview(false)
+            else {
+              const section = e.currentTarget.closest('section')
+              setEditing(false)
+              window.requestAnimationFrame(() => section?.querySelector('button')?.focus())
+            }
+          } },
+          h('strong', null, preview ? '确认转交' : '核对转交内容'),
+          h('label', null, '目标会话 ', h('select', { 'aria-label': '目标会话', value: target,
+            disabled: preview || busy || !!row.targetId || toSource, onChange: e => setTarget(e.target.value) },
+            !toSource && h('option', { value: '' }, '请选择侧边聊天'),
+            row.choices.map(item => h('option', { value: item.id, key: item.id }, title(item) + ' · ' + item.id)))),
+          preview ? h('pre', { 'aria-label': '即将转交的全文' }, (toSource ? '【侧边聊天回传】\n' : '') + row.prefix + text.trim()) : h('textarea', {
+            'aria-label': '转交全文', value: text, maxLength: 12000, rows: 3, onChange: e => setText(e.target.value) }),
+          h('div', null, toSource ? '发送后加入来源主会话的后续队列。' : '发送后作为选定侧边聊天的追问排队。'),
+          h('div', { className: 'dsh-sc-transfer-actions' },
+            btn('取消转交', e => action('handoffCancel', e)),
+            preview ? btn('返回编辑', () => setPreview(false)) : btn('加入目标草稿', addDraft, !selected || !text.trim()),
+            preview ? btn('确认发送', e => action('handoffConfirm', e), !selected || !text.trim())
+              : btn('预览发送', () => setPreview(true), !selected || !text.trim()))),
+        ['queued', 'unknown'].includes(row.status) && btn('核对转交状态', e => action('handoffCheck', e)),
+        noticeText && h('span', { role: 'status' }, noticeText))
+    }
+
+    function HandoffInbox({ actorId, sourceId, running, visible = true }) {
+      const [rows, setRows] = useState([])
+      const [failure, setFailure] = useState(false)
+      const request = React.useRef(0)
+      const refresh = React.useCallback(async () => {
+        const n = ++request.current
+        try {
+          const result = await rpc('handoffList', { actorId, sourceId })
+          if (n === request.current) { setRows(result); setFailure(false) }
+        } catch { if (n === request.current) setFailure(true) }
+      }, [actorId, sourceId])
+      React.useEffect(() => {
+        if (!visible) return
+        void refresh()
+        const timer = running ? setInterval(refresh, 2500) : null
+        return () => { clearInterval(timer); request.current++ }
+      }, [refresh, running, visible])
+      const receipts = rows.filter(row => row.status === 'received')
+      const active = rows.filter(row => !['received', 'cancelled'].includes(row.status))
+      if (!failure && !active.length && !receipts.length) return null
+      return h('div', { className: 'dsh-sc-inbox', role: 'region', 'aria-label': '转交建议与回执' },
+        failure && h('button', { type: 'button', onClick: refresh }, '重新读取转交建议'),
+        active.map(row => h(HandoffRow, { key: row.id + '/' + row.revision, row, refresh })),
+        receipts.length > 0 && h('details', { className: 'dsh-sc-receipts' },
+          h('summary', null, `已收到的转交（${receipts.length}）`),
+          ...receipts.map(row => h('section', { key: row.id, 'data-sidechat-handoff': row.id, 'aria-label': '转交回执' },
+            h('strong', null, '已收到 · ' + (row.choices.find(item => item.id === row.targetId)?.title || '目标会话')),
+            h('div', null, '目标会话 ' + row.targetId), h('pre', null, row.text),
+            row.messageId && h('div', null, '消息 ID ' + row.messageId)))))
+    }
+
+    function MainHandoffInbox({ sessionId, useSession }) {
+      const session = useSession(value => value)
+      return !sessionId || session.subagent || session.blank ? null : h(React.Fragment, null,
+        h(DraftNotice, { sessionId }),
+        h(HandoffInbox, { key: sessionId, actorId: sessionId, sourceId: sessionId, running: session.running }))
+    }
+
+
+    function SessionStatusBar({ selection, pressure, permissions, facts, draft = false }) {
+      const [expanded, setExpanded] = useState(false)
+      const missing = '暂无数据'
+      const route = model => model?.model ? [model.provider, model.model].filter(Boolean).join(' / ') : missing
+      const configured = selection?.next ?? facts?.selection
+      const used = pressure?.projectedTokens ?? pressure?.pressureTokens
+      const total = pressure?.contextWindow
+      const measured = Number.isSafeInteger(used) && used >= 0 && Number.isSafeInteger(total) && total > 0
+      const remaining = measured ? Math.max(0, total - used) : null
+      const permission = [
+        '预设 ' + (permissions?.currentValue ?? missing), '沙箱 ' + (facts?.sandbox ?? missing),
+        '交互审批 ' + ({ never: '不请求审批', ask: '按需询问' }[facts?.approval] ?? missing),
+      ].join(' · ')
+      const config = '当前配置 ' + route(configured) + ' · 推理 ' + (configured?.reasoningEffort ?? '未报告')
+      const actual = '上次请求 ' + route(selection?.lastUsed) + ' · 推理 ' + (selection?.lastUsed?.reasoningEffort ?? '未报告')
+      const context = measured ? '已用 ' + used.toLocaleString() + ' · 剩余 ' + remaining.toLocaleString() + ' · 总容量 ' + total.toLocaleString() + ' tokens' : '上下文暂无数据'
+      const items = draft ? [['权限', '发送时确定'], ['模型 / 推理', '发送时确定'], ['上下文', missing]] : [
+        ['权限', permission], [configured?.model ?? '模型暂无数据', config + '。' + actual],
+        ['推理 ' + (configured?.reasoningEffort ?? '未报告'), config + '。' + actual],
+        [measured ? '剩余 ' + Math.round(remaining / total * 100) + '%' : '上下文暂无数据', context],
+      ]
+      return h('div', { className: 'dsh-sc-status-wrap', role: 'group', 'aria-label': '侧边聊天状态' },
+        h('div', { className: 'dsh-sc-status-wide' }, items.map(([label, detail], i) =>
+          h(Tooltip, { key: i, label: detail, side: 'top', portal: true },
+            h('span', { tabIndex: 0, 'aria-label': label + '，' + detail }, draft ? label + ' · ' + detail : label)))),
+        h('button', { type: 'button', className: 'dsh-sc-status-toggle', 'aria-expanded': expanded,
+          onClick: () => setExpanded(!expanded), onKeyDown: e => { if (e.key === 'Escape') setExpanded(false) } }, '侧边聊天状态'),
+        expanded && h('div', { className: 'dsh-sc-status-details' }, (draft ? ['发送时确定模型及权限，上下文暂无数据'] :
+          [permission, config, actual, context]).map(text => h('div', { key: text }, text))),
+      )
+    }
+
+    function ChildStatus({ value, useProjection, visible, running }) {
+      const selection = useProjection('modelSelection')
+      const pressure = useProjection('contextPressure')
+      const permissions = useProjection('permissions')
+      const [facts, setFacts] = useState(null)
+      React.useEffect(() => {
+        let live = true
+        if (visible) {
+          rpc('childFacts', { childId: value.childId, sourceSessionId: value.parentId, sidechatId: value.sidechatId })
+            .then(result => { if (live) setFacts(result) }).catch(() => {})
+        }
+        return () => { live = false }
+      }, [value.childId, value.parentId, value.sidechatId, visible, running, permissions?.currentValue])
+      return h(SessionStatusBar, { selection, pressure, permissions, facts })
+    }
+
+    function SidechatComposer({ kind, input, quotes, files, onFilesChange, filesLocked, status, sendLabel, disabled, onSubmit }) {
+      const [fileNotice, setFileNotice] = useState('')
+      const remove = path => {
+        onFilesChange(files.filter(value => value !== path))
+        setFileNotice('')
+        input.ref.current?.focus({ preventScroll: true })
+      }
+      return h('form', {
+        className: 'dsh-sidechat-composer', 'data-sidechat-input': kind,
+        onSubmit: event => { event.preventDefault(); void onSubmit() },
+      },
+      quotes,
+      files.length === 0 ? null : h('div', { className: 'dsh-sidechat-file-list', role: 'group', 'aria-label': '文件路径引用' },
+        files.map(path => {
+          const name = path.split(/[\\/]/).at(-1)
+          return h('div', { key: path, title: path, className: 'dsh-sidechat-file-reference', 'data-sidechat-file-reference': '' },
+            h(IconPaperclipOutlineRegular, { size: 14, 'aria-hidden': true }),
+            h('span', null, name),
+            h('button', {
+              type: 'button', 'aria-label': '移除文件引用：' + name,
+              disabled: filesLocked, onClick: () => remove(path),
+            }, '×'),
+          )
+        })),
+      h('div', { className: 'dsh-sidechat-editor' },
+        h('textarea', {
+          ...input, className: 'dsh-sidechat-composer-input', rows: 1,
+          onKeyDown: event => {
+            if (event.nativeEvent.isComposing || event.nativeEvent.keyCode === 229) return
+            if (event.key === 'Enter' && (event.ctrlKey || event.metaKey)) {
+              event.preventDefault()
+              void onSubmit()
+            }
+          },
+        }),
+        h('span', { className: 'dsh-sidechat-focused-placeholder', 'aria-hidden': true }, input.placeholder),
+      ),
+      h('div', { className: 'dsh-sidechat-composer-footer' },
+        h(ComposerTools, {
+          disabled: filesLocked,
+          onAdd: paths => onFilesChange([...new Set([...files, ...paths])]),
+          onNotice: setFileNotice,
+        }),
+        h('span', { role: 'status', className: 'dsh-sidechat-composer-status' }, fileNotice || status),
+        h('button', { type: 'submit', disabled, className: 'dsh-sidechat-composer-submit' }, sendLabel),
+      ))
+    }
+
     function DraftShell({ draft, onClose, replaceWithChild, visible }) {
       const questionRef = React.useRef(null)
       const autoOpen = React.useRef(false)
@@ -791,6 +1405,13 @@ window.__ModuleLoader__.load({
       const [error, setError] = useState('')
       const [hasText, setHasText] = useState(String(draft.question ?? '').trim() !== '')
       const [quote, setQuote] = useState(draft.quote ?? '')
+      const [files, setFiles] = useState(() => referencePaths(draft.fileReferences))
+      const changeFiles = paths => {
+        if (draft.quoteLocked) return
+        draft.fileReferences = paths
+        setFiles(paths)
+        persistDrafts()
+      }
       const [contextStatus, setContextStatus] = useState(Object.hasOwn(draft, 'throughSeq') ? 'ready' : 'loading')
       const [createdChild, setCreatedChild] = useState(draft.createdChild ?? null)
       React.useLayoutEffect(() => {
@@ -819,9 +1440,9 @@ window.__ModuleLoader__.load({
       const openCreated = async () => {
         autoOpen.current = false
         try {
-          if (!await replaceWithChild(createdChild)) setError('侧聊已创建。请从来源会话的「侧聊记录」重新打开。')
+          if (!await replaceWithChild(createdChild)) setError('侧边聊天已创建。请从来源会话的「侧边聊天记录」重新打开。')
         } catch {
-          setError('侧聊已创建。请从来源会话的「侧聊记录」重新打开。')
+          setError('侧边聊天已创建。请从来源会话的「侧边聊天记录」重新打开。')
         }
       }
       React.useEffect(() => {
@@ -839,7 +1460,8 @@ window.__ModuleLoader__.load({
             sourceSessionId: draft.sourceSessionId,
             quote: draft.quote,
             question,
-            title: draft.title ?? '侧聊',
+            ...(files.length === 0 ? {} : { fileReferences: files }),
+            title: draft.title ?? '侧边聊天',
             mode: 'recent',
             throughSeq: draft.throughSeq,
           })
@@ -858,19 +1480,21 @@ window.__ModuleLoader__.load({
           const chat = result?.chat
           if (chat !== undefined && typeof chat.childId === 'string' && typeof chat.parentSessionId === 'string' && chat.status === 'child') {
             const currentQuestion = String(questionRef.current?.value ?? '').trim()
-            const sameQuestion = chat.question === currentQuestion
+            const sameFiles = files.length === 0 && chat.hasFileReferences !== true
+              || chat.prompt === appendFileReferences(currentQuestion, files)
+            const sameQuestion = chat.question === currentQuestion && sameFiles
             acceptChild(chat, sameQuestion)
-            setError(sameQuestion ? '' : '该侧聊使用了之前的问题。当前问题仍在草稿中。')
+            setError(sameQuestion ? '' : '该侧边聊天使用了之前的问题。当前问题仍在草稿中。')
             return
           }
           if (chat?.status === 'promoted' || typeof result?.promotedSessionId === 'string') {
-            setError('这个侧聊已保存。请从「侧聊记录」打开原侧聊。')
+            setError('这个侧边聊天已保存。请从「侧边聊天记录」打开原侧边聊天。')
             return
           }
           if (chat?.status === 'create-failed') {
             draft.quoteLocked = false
             persistDrafts()
-            setError('侧聊未创建。草稿已保留，可重新发送或新建侧聊。')
+            setError('侧边聊天未创建。草稿已保留，可重新发送或新建侧边聊天。')
             return
           }
           setError(createUnknown)
@@ -887,12 +1511,7 @@ window.__ModuleLoader__.load({
           await rpc('abandon', { sidechatId: draft.sidechatId })
           const sourceSessionId = draft.sourceSessionId
           const quote = draft.quote
-          const nextId = openDraft(sourceSessionId, quote)
-          const next = drafts.get(nextId)
-          if (next !== undefined) {
-            next.question = currentQuestion
-            persistDrafts()
-          }
+          openDraft(sourceSessionId, quote, undefined, { question: currentQuestion, fileReferences: files })
           drafts.delete(draft.sidechatId)
           persistDrafts()
           try { onClose?.() } catch {}
@@ -905,11 +1524,11 @@ window.__ModuleLoader__.load({
       if (createdChild !== null) {
         return h('div', { style: styles.draftChat },
           h('div', { style: styles.draftBody },
-            h('div', { style: styles.draftEmpty }, '侧聊已创建'),
+            h('div', { style: styles.draftEmpty }, '侧边聊天已创建'),
             error === '' ? null : h('div', { role: 'status', style: styles.error }, error),
           ),
           h('div', { style: styles.draftFooter },
-            h('button', { type: 'button', style: styles.send, onClick: openCreated }, '打开侧聊'),
+            h('button', { type: 'button', style: styles.send, onClick: openCreated }, '打开侧边聊天'),
           ),
         )
       }
@@ -929,39 +1548,32 @@ window.__ModuleLoader__.load({
             h('button', { type: 'button', style: styles.toolbarButton, disabled: busy, onClick: () => void abandonDraft() }, '放弃并新建'),
           ),
         ),
-        h('div', { style: styles.draftComposer },
-          quote === '' ? null : h(QuoteCard, { text: quote, onRemove: busy || draft.quoteLocked ? undefined : () => {
+        h(SidechatComposer, {
+          kind: 'first', files, onFilesChange: changeFiles, filesLocked: busy || Boolean(draft.quoteLocked),
+          quotes: quote === '' ? null : h(QuoteCard, { text: quote, onRemove: busy || draft.quoteLocked ? undefined : () => {
             if (draft.quoteLocked) return
             draft.quote = ''
             setQuote('')
             persistDrafts()
             questionRef.current?.focus({ preventScroll: true })
           } }),
-          h('textarea', {
+          input: {
             ref: questionRef,
-            style: styles.draftInput,
             defaultValue: draft.question ?? '',
             disabled: busy,
-            autoFocus: true,
-            'aria-label': '侧聊问题',
+            'aria-label': '侧边聊天问题',
             placeholder: '基于主会话提问',
             onInput: event => {
               draft.question = event.target.value
               setHasText(event.target.value.trim() !== '')
               persistDrafts()
             },
-            onKeyDown: event => {
-              if (event.nativeEvent.isComposing || event.nativeEvent.keyCode === 229) return
-              if (event.key === 'Enter' && (event.ctrlKey || event.metaKey)) { event.preventDefault(); void submit() }
-            },
-          }),
-          h('div', { style: { ...styles.draftFooter, justifyContent: 'flex-end' } },
-            h('button', {
-              type: 'button', style: { ...styles.send, opacity: busy || !hasText || contextStatus !== 'ready' ? 0.5 : 1 },
-              disabled: busy || !hasText || contextStatus !== 'ready', onClick: () => void submit(),
-            }, busy ? '正在发送…' : '发送问题'),
-          ),
-        ),
+          },
+          disabled: busy || !hasText || contextStatus !== 'ready',
+          sendLabel: busy ? '正在发送…' : '发送问题',
+          onSubmit: submit,
+        }),
+        h(SessionStatusBar, { draft: true }),
       )
     }
 
@@ -976,7 +1588,7 @@ window.__ModuleLoader__.load({
 
     function actionButton({ id, label, onClick, disabled }, beforeAction) {
       return h('button', {
-        key: id, type: 'button', style: toolbarActionStyle, disabled,
+        key: id, type: 'button', 'data-sidechat-action': id, style: toolbarActionStyle, disabled,
         onClick: event => onClick(beforeAction === undefined ? event.currentTarget : beforeAction()),
       }, label)
     }
@@ -1016,6 +1628,7 @@ window.__ModuleLoader__.load({
     function SidechatActionRow({ actions, primaryCount = actions.length }) {
       const row = React.useRef(null)
       const widths = React.useRef(null)
+      const displacedFocus = React.useRef(null)
       const [inlineCount, setInlineCount] = useState(null)
       const labelKey = actions.map(action => action.label).join('\0')
       React.useLayoutEffect(() => {
@@ -1025,8 +1638,13 @@ window.__ModuleLoader__.load({
           const [more, ...items] = Array.from(widths.current.children, item => item.getBoundingClientRect().width)
           const gap = 6
           const required = (count, width) => count * width + Math.max(0, count - 1) * gap
+          const setCount = next => {
+            const focused = document.activeElement
+            if (row.current.contains(focused)) displacedFocus.current = focused
+            setInlineCount(next)
+          }
           if (required(items.length, Math.max(0, ...items)) <= available) {
-            setInlineCount(null)
+            setCount(null)
             return
           }
           let width = more
@@ -1036,7 +1654,7 @@ window.__ModuleLoader__.load({
             if (required(count + 2, width) > available) break
             count += 1
           }
-          setInlineCount(count)
+          setCount(count)
         }
         fit()
         const observer = new ResizeObserver(fit)
@@ -1044,8 +1662,18 @@ window.__ModuleLoader__.load({
         observer.observe(widths.current)
         return () => observer.disconnect()
       }, [labelKey, primaryCount])
+      React.useLayoutEffect(() => {
+        const previous = displacedFocus.current
+        displacedFocus.current = null
+        if (!previous || previous.isConnected || document.activeElement !== document.body) return
+        const controls = row.current
+        const same = previous.dataset.sidechatAction && controls.querySelector('[data-sidechat-action="' + previous.dataset.sidechatAction + '"]')
+        const shown = same && !same.closest('details:not([open])')
+        const next = shown ? same : controls.querySelector('summary') ?? controls.querySelector('button:not(:disabled)')
+        next?.focus({ preventScroll: true })
+      }, [inlineCount, labelKey])
       const count = inlineCount === null ? actions.length : Math.min(inlineCount, actions.length)
-      return h('div', { className: 'dsh-sidechat-actions', style: { ...styles.toolbar, position: 'relative' }, role: 'group', 'aria-label': '侧聊操作' },
+      return h('div', { className: 'dsh-sidechat-actions', style: { ...styles.toolbar, position: 'relative' }, role: 'group', 'aria-label': '侧边聊天操作' },
         h('div', { ref: row, style: { width: '100%', minWidth: 0 } },
           h('div', { style: { display: 'grid', width: 'max-content', maxWidth: '100%', gridAutoFlow: 'column', gridAutoColumns: '1fr', gap: 6 } },
             ...actions.slice(0, count).map(action => actionButton(action)),
@@ -1060,20 +1688,59 @@ window.__ModuleLoader__.load({
       )
     }
 
-    function SidechatTabTitle({ useTabInfo }) {
+    function ChatTabIcon() {
+      return h('svg', { 'aria-hidden': true, width: 14, height: 14, viewBox: '0 0 24 24', fill: 'none', stroke: 'currentColor', strokeWidth: 1.8, strokeLinecap: 'round', strokeLinejoin: 'round' },
+        h('path', { d: 'M4 5.5h16v10.5H9l-5 4V5.5z' }),
+        h('circle', { cx: 9, cy: 10.8, r: 1, fill: 'currentColor', stroke: 'none' }),
+        h('circle', { cx: 12, cy: 10.8, r: 1, fill: 'currentColor', stroke: 'none' }),
+        h('circle', { cx: 15, cy: 10.8, r: 1, fill: 'currentColor', stroke: 'none' }),
+      )
+    }
+
+    function ChildActivity({ childId, session }) {
+      const jobs = currentCtx.get('jobs')
+      const connection = currentCtx.get('connection').state
+      const subscribe = React.useCallback(listener => {
+        const releaseSession = session.subscribe(listener)
+        const releaseConnection = connection.subscribe(listener)
+        const releaseJobs = jobs?.state.subscribe(listener)
+        const releaseRoster = jobs?.watchRows(childId)
+        return () => {
+          releaseSession()
+          releaseConnection()
+          releaseJobs?.()
+          releaseRoster?.()
+        }
+      }, [childId, session, jobs, connection])
+      const activity = React.useSyncExternalStore(subscribe, () => {
+        if (connection.getSnapshot() !== 'connected') return ''
+        const state = session.getSnapshot()
+        if (state.sessionId !== childId || state.removed || state.openState !== 'open') return ''
+        if (state.running) return '正在处理本轮'
+        const rows = jobs?.state.getSnapshot().rows[childId]
+        return rows?.some(job => job.owner === childId && (job.status === 'running' || job.status === 'stopping'))
+          ? '后台任务处理中' : ''
+      })
+      return activity ? h('span', { className: 'dsh-sidechat-tab-activity', role: 'img', 'aria-label': activity, title: activity }) : h(ChatTabIcon)
+    }
+
+    function ChildTabActivity({ childId, address, useResource }) {
+      const child = useResource(address)?.value
+      return child?.kind === 'child' && child.childId === childId
+        ? h(ChildActivity, { childId, session: child.session }) : h(ChatTabIcon)
+    }
+
+    function SidechatTabTitle({ useTabInfo, useResource }) {
       const info = useTabInfo()
       const parsed = parseAddress(info.tab.contentId)
-      const title = parsed?.kind === 'child'
-        ? childTitles.get(parsed.childId) ?? '侧聊'
-        : info.tab.title
+      let title = info.tab.title
+      if (parsed?.kind === 'child') title = childTitles.get(parsed.childId) ?? '侧边聊天'
+      if (parsed?.kind === 'draft') title = drafts.get(parsed.sidechatId)?.title ?? '侧边聊天'
       return h('span', { style: { display: 'flex', alignItems: 'center', gap: 6, minWidth: 0, maxWidth: '100%' } },
-        h('span', { style: { display: 'inline-flex', flex: 'none' }, 'aria-hidden': 'true' },
-          h('svg', { width: 14, height: 14, viewBox: '0 0 24 24', fill: 'none', stroke: 'currentColor', strokeWidth: 1.8, strokeLinecap: 'round', strokeLinejoin: 'round' },
-            h('path', { d: 'M4 5.5h16v10.5H9l-5 4V5.5z' }),
-            h('circle', { cx: 9, cy: 10.8, r: 1, fill: 'currentColor', stroke: 'none' }),
-            h('circle', { cx: 12, cy: 10.8, r: 1, fill: 'currentColor', stroke: 'none' }),
-            h('circle', { cx: 15, cy: 10.8, r: 1, fill: 'currentColor', stroke: 'none' }),
-          ),
+        h('span', { className: 'dsh-sidechat-tab-icon' },
+          parsed?.kind === 'child'
+            ? h(ChildTabActivity, { key: parsed.childId, childId: parsed.childId, address: info.tab.contentId, useResource })
+            : h(ChatTabIcon),
         ),
         h('span', { title, style: { minWidth: 0, overflow: 'hidden', textOverflow: 'ellipsis', whiteSpace: 'nowrap' } }, title),
       )
@@ -1111,18 +1778,22 @@ window.__ModuleLoader__.load({
     function SourceHistoryButton({ sessionId, useSession }) {
       const session = useSession(value => value)
       if (!hasSource(sessionId, session) || session.subagent != null) return null
-      return h('button', {
-        type: 'button',
-        style: styles.composerEntry,
-        onClick: () => openSourceResource(sessionId, historyAddress(sessionId)),
-      }, historyLabel)
+      return h(Tooltip, { label: historyLabel, side: 'bottom', portal: true },
+        h(Button, {
+          type: 'button', size: 'sm', className: 'dsh-sidechat-history-button',
+          'aria-label': historyLabel,
+          onClick: () => openSourceResource(sessionId, historyAddress(sessionId)),
+        },
+        h('span', { className: 'dsh-sidechat-history-icon', 'aria-hidden': true }, h(IconClockOutlineRegular, { size: 14 })),
+        h('span', { className: 'dsh-sidechat-history-label' }, historyLabel)),
+      )
     }
 
     function CloseNotice({ sessionId }) {
       const visible = React.useSyncExternalStore(subscribeToCloseNotice, () => closeNoticeSource === sessionId)
       if (!visible) return null
-      return h('div', { role: 'group', 'aria-label': '侧聊关闭提示', style: styles.closeNotice },
-        h('span', { role: 'status' }, '侧聊记录已保留'),
+      return h('div', { role: 'group', 'aria-label': '侧边聊天关闭提示', style: styles.closeNotice },
+        h('span', { role: 'status' }, '侧边聊天记录已保留'),
         h('button', {
           type: 'button', style: styles.toolbarButton,
           onClick: () => openSourceResource(sessionId, historyAddress(sessionId)),
@@ -1146,9 +1817,9 @@ window.__ModuleLoader__.load({
           result => {
             if (!live) return
             if (Array.isArray(result?.chats)) setChats(result.chats)
-            else setError('暂时无法读取侧聊记录，请重试。')
+            else setError('暂时无法读取侧边聊天记录，请重试。')
           },
-          error => { if (live) setError(notice(error, '暂时无法读取侧聊记录，请重试。')) },
+          error => { if (live) setError(notice(error, '暂时无法读取侧边聊天记录，请重试。')) },
         )
         return () => { live = false }
       }, [parentId, tab.visible, refresh])
@@ -1156,13 +1827,13 @@ window.__ModuleLoader__.load({
         try {
           if (openSourceResource(parentId, address, { replaceTab: tab.id })) return
         } catch {}
-        setError('侧聊暂时无法打开，请重试')
+        setError('侧边聊天暂时无法打开，请重试')
       }
       const persisted = chats ?? []
       const canOpenChild = chat => typeof chat.childId === 'string' && chat.childId.trim() !== ''
         && ['child', 'promoting', 'promoted'].includes(chat.status)
       const visibleDrafts = [...drafts.values()].filter(draft =>
-        draft.sourceSessionId === parentId && (draft.question?.trim() || draft.quote)
+        draft.sourceSessionId === parentId && draftHasContent(draft)
         && !persisted.some(chat => chat.sidechatId === draft.sidechatId && canOpenChild(chat)),
       )
       const rows = persisted.filter(chat => !visibleDrafts.some(draft => draft.sidechatId === chat.sidechatId))
@@ -1177,7 +1848,7 @@ window.__ModuleLoader__.load({
           },
         },
         h('span', { style: { flex: 1, overflowWrap: 'anywhere' } }, chat.title),
-        h('span', null, !canOpen ? '创建待确认' : chat.lifecycle === 'archived' ? '查看归档' : '打开侧聊'),
+        h('span', null, !canOpen ? '创建待确认' : chat.lifecycle === 'archived' ? '查看归档' : '打开侧边聊天'),
         )
       }
       return h('div', { style: styles.tab },
@@ -1186,16 +1857,24 @@ window.__ModuleLoader__.load({
             h('span', { style: styles.error }, error),
             h('button', { type: 'button', style: styles.toolbarButton, onClick: () => setRefresh(refresh + 1) }, '重试'),
           ) : null,
-          error === '' && chats === null ? h('div', { role: 'status', style: styles.statusLine }, '正在读取侧聊记录…') : null,
+          error === '' && chats === null ? h('div', { role: 'status', style: styles.statusLine }, '正在读取侧边聊天记录…') : null,
           chats !== null && rows.length === 0 && visibleDrafts.length === 0
-            ? h('div', { style: styles.statusLine }, '此主会话暂无侧聊。') : null,
+            ? h('div', { style: styles.statusLine }, '此主会话暂无侧边聊天。') : null,
           ...visibleDrafts.map(draft => h('button', {
             key: draft.sidechatId, type: 'button', style: styles.guideCard,
-            onClick: () => open(draftAddress(draft.sidechatId)),
-          }, h('span', { style: { flex: 1 } }, draft.title), h('span', null, '草稿'))),
+            onClick: () => {
+              const address = draftAddress(draft.sidechatId)
+              if (!tabIsOpen(parentId, address)) {
+                draft.title = nextDraftTitle(parentId, tab.id)
+                persistDrafts()
+              }
+              open(address)
+            },
+          }, h('span', { style: { flex: 1 } }, typeof draft.title === 'string'
+            ? draft.title.replace(/^侧聊 (?=[1-9]\d*$)/u, draftTitlePrefix) : '侧边聊天'), h('span', null, '草稿'))),
           ...rows.filter(chat => chat.lifecycle !== 'archived').map(renderRow),
           archived.length === 0 ? null : h('details', null,
-            h('summary', { style: { ...styles.statusLine, cursor: 'pointer' } }, `已归档侧聊（${archived.length}）`),
+            h('summary', { style: { ...styles.statusLine, cursor: 'pointer' } }, `已归档侧边聊天（${archived.length}）`),
             h('div', { style: { display: 'grid', gap: 8, paddingTop: 8 } }, archived.map(renderRow)),
           ),
         ),
@@ -1216,7 +1895,7 @@ window.__ModuleLoader__.load({
     function LifecycleConfirmation({ onClose, onConfirm }) {
       const dialog = React.useRef(null)
       const cancel = React.useRef(null)
-      const title = '结束并归档侧聊'
+      const title = '结束并归档侧边聊天'
       React.useLayoutEffect(() => {
         const modal = dialog.current
         modal.showModal()
@@ -1225,7 +1904,7 @@ window.__ModuleLoader__.load({
       }, [])
       return h('dialog', { ref: dialog, 'aria-label': title, style: styles.dialog, onClose },
         h('h2', { style: styles.dialogTitle }, title),
-        h('p', null, '结束会停止当前回答，并清理尚未执行的侧聊追问。已有记录会保留。归档后只能查看，恢复原侧聊后可继续追问。'),
+        h('p', null, '结束会停止当前回答，并清理尚未执行的侧边聊天追问。已有记录会保留。归档后只能查看，恢复原侧边聊天后可继续追问。'),
         h('div', { style: styles.dialogActions },
           h('button', {
             type: 'button', ref: cancel, style: styles.toolbarButton,
@@ -1259,16 +1938,16 @@ window.__ModuleLoader__.load({
       }
       const sourceMessage = {
         archived: '来源会话已归档。请先恢复来源会话。',
-        missing: '来源会话不存在，侧聊只能查看。',
+        missing: '来源会话不存在，侧边聊天只能查看。',
         unknown: '暂时无法核对来源会话。',
       }[record?.sourceState]
       const isActive = lifecycleWritable(state)
       const isArchived = record?.lifecycle === 'archived'
       const isPending = Object.hasOwn(lifecycleNextSteps, record?.lifecycle)
-      const stateLabel = record === undefined && !state?.error ? '正在核对侧聊状态…' : lifecycleLabels[record?.lifecycle]
+      const stateLabel = record === undefined && !state?.error ? '正在核对侧边聊天状态…' : lifecycleLabels[record?.lifecycle]
       const outcome = record?.lifecycle === 'active' ? lifecycleOutcomes.get(record.lifecycleReason) : undefined
       const busyLabel = {
-        stopTurn: '正在停止本轮…', endSidechat: '正在结束并归档…', restoreSidechat: '正在恢复侧聊…',
+        stopTurn: '正在停止本轮…', endSidechat: '正在结束并归档…', restoreSidechat: '正在恢复侧边聊天…',
       }[state?.pending]
       const status = busyLabel || [stateLabel, sourceMessage, lifecycleNextSteps[record?.lifecycle], outcome, state?.error]
         .filter(Boolean).join(' ')
@@ -1286,12 +1965,12 @@ window.__ModuleLoader__.load({
             if (Number.isSafeInteger(record.stopTurnSeq)) void requestLifecycle(value, 'stopTurn', { turnSeq: record.stopTurnSeq })
           },
         } : null,
-        isArchived ? { id: 'restore', label: '恢复侧聊', disabled: changing || !available,
+        isArchived ? { id: 'restore', label: '恢复侧边聊天', disabled: changing || !available,
           onClick: () => void requestLifecycle(value, 'restoreSidechat') } : null,
         showRecheck ? { id: 'recheck', label: '核对状态', disabled: Boolean(state?.pending),
           onClick: () => void requestLifecycle(value) } : null,
       ]
-      const retention = isArchived ? '归档会保留记录。侧聊插件暂不支持单独永久删除侧聊。' : ''
+      const retention = isArchived ? '归档会保留记录。侧边聊天插件暂不支持单独永久删除侧边聊天。' : ''
       return {
         writable: isActive, actions, notes: [status, retention],
         confirmation: confirmEnd ? h(LifecycleConfirmation, { onClose: () => {
@@ -1325,9 +2004,9 @@ window.__ModuleLoader__.load({
       const range = snapshotRange(preview.snapshot)
       const canConfirm = isPending || (selected !== undefined && range !== '' && Number.isSafeInteger(preview.snapshot.throughSeq))
       const detail = isPending ? '保存结果待确认。原保存记录会保留，请核对并恢复保存。'
-        : preview.status === 'not-ready' ? '暂时没有可保存的轮次。侧聊记录会保留，请等回答完成后重新检查。'
+        : preview.status === 'not-ready' ? '暂时没有可保存的轮次。侧边聊天记录会保留，请等回答完成后重新检查。'
           : !workspaces.some(workspace => workspace.available !== false)
-            ? '暂无可用的目标工作区。侧聊记录会保留，请恢复或添加工作区后重新打开保存。' : ''
+            ? '暂无可用的目标工作区。侧边聊天记录会保留，请恢复或添加工作区后重新打开保存。' : ''
       return h('dialog', {
         ref: dialog, 'aria-label': '保存为独立会话', onClose,
         style: styles.dialog,
@@ -1348,7 +2027,7 @@ window.__ModuleLoader__.load({
           selected?.path ? h('small', { style: { overflowWrap: 'anywhere' } }, selected.path) : null,
         ) : isPending ? h('p', null, '目标工作区　', workspaceLabel(preview)) : null,
         range !== '' ? h('p', null, '快照范围　', range) : isPending ? h('p', null, '旧保存记录未记录快照范围。') : null,
-        isReady ? h('p', null, '接下来的追问留在原侧聊。') : null,
+        isReady ? h('p', null, '接下来的追问留在原侧边聊天。') : null,
         isPending ? h('p', null, '核对原保存记录中的独立会话。') : null,
         h('div', { role: 'status', style: { ...styles.statusLine, padding: '4px 0' } },
           busy ? '正在处理保存…' : (message || detail),
@@ -1406,7 +2085,7 @@ window.__ModuleLoader__.load({
         if (!sidechatWritable(value.sidechatId)) return
         const result = await readPreview()
         setPreview(result.status === 'saved' ? null : result)
-      }, '暂时无法读取可保存的轮次。侧聊记录会保留，请重新检查。')
+      }, '暂时无法读取可保存的轮次。侧边聊天记录会保留，请重新检查。')
       const save = workspaceId => run(async () => {
         if (!sidechatWritable(value.sidechatId)) return
         try {
@@ -1427,7 +2106,7 @@ window.__ModuleLoader__.load({
           if (updated?.status === 'pending') setPreview(current => current === null ? null : updated)
           throw error
         }
-      }, '保存结果尚未确认。侧聊记录会保留，请核对原保存结果。')
+      }, '保存结果尚未确认。侧边聊天记录会保留，请核对原保存结果。')
       const saved = resultsAvailable && overview?.status === 'saved' && typeof overview.promotedSessionId === 'string'
       const openSaved = async () => {
         try {
@@ -1445,8 +2124,9 @@ window.__ModuleLoader__.load({
             saveTrigger.current = trigger
             void showPreview()
           } } : null
-      const primary = [newSidechatAction(value.parentId), snapshotAction].filter(Boolean)
-      const actions = [...primary, ...lifecycle.actions, resultsAvailable ? delivery : null].filter(Boolean)
+      const stop = lifecycle.actions.find(action => action?.id === 'stop')
+      const primary = [stop, newSidechatAction(value.parentId), snapshotAction].filter(Boolean)
+      const actions = [...primary, ...lifecycle.actions.filter(action => action !== stop), resultsAvailable ? delivery : null].filter(Boolean)
       const saveDialogOpen = preview !== null && writable
       const savedStatus = saved ? `已保存至 ${workspaceLabel(overview)}` + (range === '' ? '' : ` · ${range}`) : ''
       const status = [savedStatus, ...lifecycle.notes, saveDialogOpen ? '' : message].filter(Boolean).join(' ')
@@ -1469,7 +2149,7 @@ window.__ModuleLoader__.load({
       return props.renderSlot('conversation.session', { view: 'chat' })
     }
 
-    function FollowupComposer({ child, childId, running, visible }) {
+    function FollowupComposer({ child, childId, visible }) {
       const key = 'dsh-sidechat:followup:' + window.location.origin + ':' + child.sidechatId
       const [draft, setDraft] = useState(() => {
         try {
@@ -1477,7 +2157,7 @@ window.__ModuleLoader__.load({
           if (typeof stored?.question === 'string') {
             const quotes = Array.isArray(stored.quotes)
               ? stored.quotes.filter(quote => typeof quote === 'string' && quote.trim() !== '') : []
-            return { ...stored, quotes }
+            return { ...stored, quotes, fileReferences: referencePaths(stored.fileReferences) }
           }
         } catch {}
         return { question: '' }
@@ -1502,7 +2182,7 @@ window.__ModuleLoader__.load({
             const quote = text.replace(/\r\n?/g, '\n').trim()
             const quotes = current.quotes ?? []
             if (!quotes.includes(quote)) saveDraft({ ...current, quotes: [...quotes, quote] })
-            setFeedback('已加入当前侧聊输入框（未发送）')
+            setFeedback('已加入当前侧边聊天输入框（未发送）')
             focusInput()
           },
         }
@@ -1523,13 +2203,13 @@ window.__ModuleLoader__.load({
         try {
           const result = await rpc('followup', {
             sidechatId: child.sidechatId, sourceSessionId: child.parentSessionId, childId,
-            question: [...quoted, question].join('\n\n'), requestId, checkOnly,
+            question: appendFileReferences([...quoted, question].join('\n\n'), current.fileReferences ?? []),
+            requestId, checkOnly,
           })
           if (result.status === 'accepted') {
             saveDraft({ question: '' })
-            setFeedback('已提交到侧聊')
           } else if (result.status === 'not-submitted') {
-            saveDraft({ question: current.question, quotes: current.quotes })
+            saveDraft({ question: current.question, quotes: current.quotes, fileReferences: current.fileReferences })
             setFeedback(followupRetryNotes.get(result.message) ?? '追问尚未提交。问题已保留，可以重新发送。')
           } else {
             setFeedback('追问提交待确认。问题已保留，请核对提交状态。')
@@ -1542,51 +2222,37 @@ window.__ModuleLoader__.load({
         }
       }
       const checkOnly = draft.requestId !== undefined
-      const status = feedback || (checkOnly ? '追问状态待确认' : running ? '侧聊正在回答…' : '')
-      const disabled = busy || draft.question.trim() === ''
-      return h('form', {
-        className: 'dsh-sidechat-followup',
-        style: { ...styles.draftComposer, flex: 'none', minWidth: 0 },
-        onSubmit: event => { event.preventDefault(); void submit() },
-      },
-        draft.quotes?.length ? h('div', {
+      const status = feedback || (checkOnly ? '追问状态待确认' : '')
+      const filesLocked = busy || checkOnly
+      return h(SidechatComposer, {
+        kind: 'followup', status, files: draft.fileReferences ?? [], filesLocked,
+        onFilesChange: paths => {
+          const current = draftRef.current
+          if (sending.current || current.requestId !== undefined || !sidechatWritable(child.sidechatId)) return
+          saveDraft({ ...current, fileReferences: paths })
+          setFeedback('')
+        },
+        quotes: draft.quotes?.length ? h('div', {
           style: { display: 'grid', gap: 8, maxBlockSize: 'min(10rem, 22dvh)', overflowY: 'auto' },
-        }, draft.quotes.map(text => h(QuoteCard, { key: text, text,
-          onRemove: busy || checkOnly ? undefined : () => {
-            const current = draftRef.current
-            if (sending.current || current.requestId !== undefined) return
-            saveDraft({ ...current, quotes: (current.quotes ?? []).filter(value => value !== text) })
-            setFeedback('')
-            focusInput()
-          },
-        }))) : null,
-        h('textarea', {
-          ref: inputRef, className: 'dsh-sidechat-followup-input', rows: 1,
-          style: styles.followupInput, value: draft.question, disabled: busy, readOnly: checkOnly,
-          placeholder: '在当前侧聊中继续追问', 'aria-label': '在当前侧聊中继续追问',
+        }, draft.quotes.map(text => h(QuoteCard, { key: text, text, onRemove: filesLocked ? undefined : () => {
+          const current = draftRef.current
+          if (sending.current || current.requestId !== undefined) return
+          saveDraft({ ...current, quotes: (current.quotes ?? []).filter(value => value !== text) })
+          setFeedback('')
+          focusInput()
+        } }))) : null,
+        input: {
+          ref: inputRef, value: draft.question, disabled: busy, readOnly: checkOnly,
+          placeholder: '在当前侧边聊天中继续追问', 'aria-label': '在当前侧边聊天中继续追问',
           onChange: event => saveDraft({ ...draftRef.current, question: event.target.value }),
-          onKeyDown: event => {
-            if (event.nativeEvent.isComposing || event.nativeEvent.keyCode === 229) return
-            if (event.key === 'Enter' && (event.ctrlKey || event.metaKey)) {
-              event.preventDefault()
-              void submit()
-            }
-          },
-        }),
-        h('div', { style: styles.draftFooter },
-          h('span', {
-            role: 'status',
-            style: { fontSize: 12, color: 'var(--dsw-alias-label-secondary)', flex: 1, minWidth: 0, overflowWrap: 'anywhere' },
-          }, status),
-          h('button', {
-            type: 'submit', disabled,
-            style: { ...styles.send, opacity: disabled ? 0.5 : 1 },
-          }, busy ? '正在处理…' : checkOnly ? '核对提交状态' : '发送追问'),
-        ),
-      )
+        },
+        disabled: busy || draft.question.trim() === '',
+        sendLabel: busy ? '正在处理…' : checkOnly ? '核对提交状态' : '发送追问',
+        onSubmit: submit,
+      })
     }
 
-    function ConversationSlotPanel({ sessionId, useSession, useConversation, useSessions, renderFactorySlot, visible }) {
+    function ConversationSlotPanel({ sessionId, useProjection, useSession, useConversation, useSessions, renderFactorySlot, visible }) {
       const session = useSession(value => value)
       const conversation = useConversation(value => value)
       const child = childParents.get(sessionId)
@@ -1608,7 +2274,7 @@ window.__ModuleLoader__.load({
         const blocks = currentCtx.sessions.scope(sessionId)?.get('conversation')?.blocks
         if (blocks === undefined) return
         const store = blocks.storeFor(sessionId)
-        const block = { reason: '请使用侧聊追问输入框' }
+        const block = { reason: '请使用侧边聊天追问输入框' }
         const ensureBlock = () => {
           if (store.getSnapshot() === undefined) blocks.set(sessionId, block)
         }
@@ -1624,25 +2290,18 @@ window.__ModuleLoader__.load({
       })
       return h('div', {
         className: 'dsh-sidechat-history-view',
+        'data-sidechat-child': sessionId,
         style: { display: 'flex', flexDirection: 'column', flex: 1, minHeight: 0, minWidth: 0 },
       },
-        h('style', null, `
-          .dsh-sidechat-history-view [data-conversation-region="composer"] { display: none; }
-          .dsh-sidechat-followup:has(.dsh-sidechat-followup-input:focus-visible) {
-            outline: var(--dsw-focus-ring-width, 2px) solid var(--dsw-focus-ring-color, Highlight);
-            outline-offset: 2px;
-          }
-          .dsh-sidechat-followup-input:focus { outline: none; }
-          .dsh-sidechat-followup-input::placeholder {
-            opacity: 1;
-            color: var(--dsw-alias-label-tertiary, GrayText);
-          }
-        `),
+        h('style', null, '.dsh-sidechat-history-view [data-conversation-region="composer"] { display: none; }'),
         identity === undefined ? null : h(ChildToolbar, { value: identity, running: session.running, visible }),
         h('div', { style: { display: 'flex', flex: 1, minHeight: 0 } }, content),
+        identity && h(DraftNotice, { sessionId: identity.parentId, actorId: sessionId }),
+        identity && h(HandoffInbox, { key: sessionId, actorId: sessionId, sourceId: identity.parentId, running: session.running, visible }),
         child === undefined || !lifecycleWritable(state) ? null : h(FollowupComposer, {
-          key: child.sidechatId, child, childId: sessionId, running: session.running, visible,
+          key: child.sidechatId, child, childId: sessionId, visible,
         }),
+        identity && h(ChildStatus, { key: sessionId, value: identity, useProjection, visible, running: session.running }),
       )
     }
 
@@ -1656,11 +2315,11 @@ window.__ModuleLoader__.load({
       const closeTab = () => { try { info.tab.actions?.close?.() } catch {} }
       const pane = (...body) => h('div', { style: styles.tab }, ...body)
       if (value === undefined) {
-        return h('div', { style: { padding: 16, color: 'var(--dsw-alias-label-secondary, #6b6b66)', fontSize: 13 } }, '侧聊加载中…')
+        return h('div', { style: { padding: 16, color: 'var(--dsw-alias-label-secondary, #6b6b66)', fontSize: 13 } }, '侧边聊天加载中…')
       }
       if (value.kind === 'missing') {
         return h('div', { style: { padding: 16, display: 'flex', flexDirection: 'column', gap: 10 } },
-          h('div', { style: { fontSize: 13, color: 'var(--dsw-alias-label-secondary, #6b6b66)' } }, '这个侧聊草稿已失效（页面已刷新）。请使用标签栏的关闭按钮，再重新打开侧聊。'),
+          h('div', { style: { fontSize: 13, color: 'var(--dsw-alias-label-secondary, #6b6b66)' } }, '这个侧边聊天草稿已失效（页面已刷新）。请使用标签栏的关闭按钮，再重新打开侧边聊天。'),
         )
       }
       if (value.kind === 'draft') {
@@ -1692,7 +2351,7 @@ window.__ModuleLoader__.load({
         return pane(
           h(ChildToolbar, { value, visible: info.tab.visible, resultsAvailable: false }),
           h('div', { style: styles.statusLine, role: 'status' },
-            '暂时无法读取侧聊正文。请关闭标签后，从来源会话的「侧聊记录」重试。',
+            '暂时无法读取侧边聊天正文。请关闭标签后，从来源会话的「侧边聊天记录」重试。',
           ),
         )
       }
@@ -1707,6 +2366,13 @@ window.__ModuleLoader__.load({
 
     function apply(ctx) {
       currentCtx = ctx
+      restoreOpenDraftTitles()
+      ctx.effect(() => {
+        const css = document.createElement('style')
+        css.textContent = composerCss
+        document.head.append(css)
+        return () => css.remove()
+      }, 'sidechat: composer styles')
       ctx.effect(() => () => deliveryDialog?.close(), 'sidechat: delivery confirmation')
       ctx.effect(() => ctx.resources.register({
         protocol: 'sidechat',
@@ -1714,7 +2380,7 @@ window.__ModuleLoader__.load({
           const parsed = parseAddress(address)
           if (parsed === undefined) {
             console.warn('[sidechat] Invalid sidechat address')
-            throw new Error('暂时无法打开侧聊。请关闭标签，并从来源会话的「侧聊记录」重试。')
+            throw new Error('暂时无法打开侧边聊天。请关闭标签，并从来源会话的「侧边聊天记录」重试。')
           }
           if (parsed.kind === 'history') {
             yield { ok: true, value: parsed }
@@ -1756,7 +2422,7 @@ window.__ModuleLoader__.load({
                 childId: parsed.childId,
                 parentId: parsed.parent,
                 sidechatId: parsed.sidechatId,
-                reference,
+                reference, session: binding.session,
               },
             }
             await waitForAbort(signal)
@@ -1781,10 +2447,10 @@ window.__ModuleLoader__.load({
         guide: [{ id: 'new', order: 10, title: () => newSidechatLabel }],
         title: address => {
           const parsed = parseAddress(address)
-          if (parsed === undefined) return '侧聊'
-          if (parsed.kind === 'draft') return drafts.get(parsed.sidechatId)?.title ?? '侧聊'
+          if (parsed === undefined) return '侧边聊天'
+          if (parsed.kind === 'draft') return drafts.get(parsed.sidechatId)?.title ?? '侧边聊天'
           if (parsed.kind === 'history') return historyLabel
-          return childTitles.get(parsed.childId) ?? '侧聊'
+          return childTitles.get(parsed.childId) ?? '侧边聊天'
         },
       }), 'sidechat: tab type')
 
@@ -1796,7 +2462,7 @@ window.__ModuleLoader__.load({
         }
         if (parsed?.kind !== 'draft') return
         const draft = drafts.get(parsed.sidechatId)
-        if (draft !== undefined && !draft.question?.trim() && !draft.quote) {
+        if (draft !== undefined && !draftHasContent(draft)) {
           drafts.delete(parsed.sidechatId)
           persistDrafts()
         }
@@ -1854,6 +2520,9 @@ window.__ModuleLoader__.load({
         id: 'sidechat-close-notice',
         order: 100,
       }, CloseNotice)), 'sidechat: close notice')
+      ctx.effect(() => ctx.slots.inject('conversation.input.dock', () => ctx.slots.register({
+        name: 'conversation.input.dock', id: 'sidechat-handoffs', order: 101,
+      }, MainHandoffInbox)), 'sidechat: handoff review')
 
       ctx.effect(() => ctx.slots.inject('conversation.session.header.actions', () => ctx.slots.register({
         name: 'conversation.session.header.actions',

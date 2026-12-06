@@ -69,6 +69,9 @@ const DELIVERY_ARCHIVED = '来源会话已归档，尚未发出。恢复来源�
 const DELIVERY_UNSENT = '回传尚未发出。内容已保留，可以重试。'
 const DELIVERY_NOTES = new Set([DELIVERY_OFFLINE, DELIVERY_CLOSING, DELIVERY_ARCHIVED, DELIVERY_UNSENT])
 const OPERATION_ERRORS = {
+  handoffConfirm: '发送结果待核对。请重新读取原转交记录。',
+  handoffCheck: '暂时无法核对结果。原转交记录已保留，请稍后再查。',
+  handoffCancel: '暂时无法确认取消结果。请重新读取原转交记录。',
   create: CREATE_UNKNOWN,
   followup: '暂时无法确认追问是否已提交。问题已保留，请核对原追问。',
   deliver: '暂时无法确认回传结果。内容已保留，请核对原回传。',
@@ -327,6 +330,9 @@ function legacyDeliveryId(sidechatId, text) {
   return 'sel-' + (hash >>> 0).toString(16)
 }
 
+const DELIVERY_PREFIX = '【侧边聊天回传】\n'
+const LEGACY_DELIVERY_PREFIX = '【侧聊回传】\n'
+
 function deliveryEvidence(snapshot, chat, entry) {
   const observedSession = snapshot?.session?.id ?? snapshot?.header?.id
   if (observedSession !== undefined && observedSession !== chat.parentSessionId) return 'unknown'
@@ -339,10 +345,10 @@ function deliveryEvidence(snapshot, chat, entry) {
         && source.childId === chat.childId && source.action === 'deliver'
     }
     if (source?.kind !== 'user' || source.rpcId !== entry.messageId) return false
-    const prefix = '【侧聊回传】\n'
     const text = message.content?.length === 1 && message.content[0]?.type === 'text' ? message.content[0].text : undefined
-    return typeof text === 'string' && text.startsWith(prefix)
-      && createHash('sha256').update(text.slice(prefix.length)).digest('hex') === entry.digest
+    if (typeof text !== 'string') return false
+    const prefix = [DELIVERY_PREFIX, LEGACY_DELIVERY_PREFIX].find(value => text.startsWith(value))
+    return prefix !== undefined && createHash('sha256').update(text.slice(prefix.length)).digest('hex') === entry.digest
   }
   const inbox = []
   let inserted = false
@@ -544,6 +550,7 @@ export function apply(ctx) {
     }
     if (nativeArchived(chat.parentSessionId)) throw new PublicError('来源会话已归档。侧聊记录会保留，请先恢复来源会话。')
   }
+  const residentTransfers = new Set()
   let callerAdapter
   let admissionAdapter
 
@@ -579,7 +586,7 @@ export function apply(ctx) {
       if (name !== 'send_message' || agent === undefined) return
       const ancestors = nativeManager()?.resident?.get(agent.id)?.ancestors ?? []
       if (findChild(agent.id) !== undefined || ancestors.some(id => findChild(id) !== undefined)) {
-        return '请在当前侧聊中回答。需要回传时由用户在侧聊菜单操作。'
+        return '请在当前侧聊中回答。需要转交时可提出建议，发送前由用户确认。'
       }
     })
     : undefined
@@ -601,6 +608,9 @@ export function apply(ctx) {
       const materialize = function (inputs) {
         const indexed = inputs.create === undefined ? findChild(inputs.childId) : undefined
         if (indexed === undefined) return original.call(this, inputs)
+        if (residentTransfers.has(inputs.childId)) {
+          throw new PublicError('目标侧边聊天离线，转交尚未发出。')
+        }
         if (inputs.kind !== 'local' || inputs.ancestors?.at(-1) !== indexed.parentSessionId) {
           throw new Error('原侧聊与宿主记录的来源不一致')
         }
@@ -886,8 +896,16 @@ export function apply(ctx) {
     const sidechatId = typeof payload?.sidechatId === 'string' && payload.sidechatId !== '' ? payload.sidechatId : randomUUID()
     const requestedQuestion = typeof payload?.question === 'string' ? payload.question.trim() : ''
     if (requestedQuestion === '') throw new PublicError('请输入问题后再发送。')
+    const fileReferences = payload.fileReferences ?? []
+    if (!Array.isArray(fileReferences) || fileReferences.some(path => typeof path !== 'string'
+      || !/^(?:[a-z]:[\\/]|\\\\)/i.test(path) || /["\u0000-\u001f\u007f-\u009f]/u.test(path))) {
+      throw new PublicError('文件引用路径不可用。草稿已保留，请移除该引用或重新选择文件。')
+    }
+    const mentions = fileReferences.map(path => /\s/u.test(path) ? '@"' + path + '"' : '@' + path)
+    const requestedPrompt = mentions.length === 0 ? requestedQuestion : requestedQuestion + '\n\n' + mentions.join(' ')
     const conflictingQuestion = chat => {
-      return typeof chat?.question !== 'string' || chat.question !== requestedQuestion
+      return chat.question !== requestedQuestion
+        || ((fileReferences.length > 0 || chat.hasFileReferences === true) && chat.prompt !== requestedPrompt)
     }
     let existing = find(sidechatId)
     if (existing !== undefined && existing.parentSessionId !== payload?.sourceSessionId) {
@@ -959,7 +977,8 @@ export function apply(ctx) {
       cwd: cwd ?? null,
       mode,
       question: requestedQuestion,
-      prompt: requestedQuestion,
+      prompt: requestedPrompt,
+      ...(fileReferences.length === 0 ? {} : { hasFileReferences: true }),
       createdAt: Date.now(),
       status: 'creating',
       phase: 'reserved',
@@ -982,7 +1001,7 @@ export function apply(ctx) {
         childId,
         label: `sidechat:${sidechatId}`,
         name: `sidechat-${runId}`,
-        prompt: [{ type: 'text', text: requestedQuestion }],
+        prompt: [{ type: 'text', text: requestedPrompt }],
         ...(cwd === undefined ? {} : { cwd }),
         delivery: 'caller',
         signal: controller.signal,
@@ -1029,7 +1048,8 @@ export function apply(ctx) {
     return enqueue(sidechatId, () => createInner(request))
   }
 
-  const followup = payload => enqueue(payload?.sidechatId, async () => {
+  const followup = (payload, transferId) => enqueue(payload?.sidechatId, async () => {
+    const residentOnly = transferId !== undefined
     const chat = find(payload?.sidechatId)
     if (chat === undefined || !['child', 'promoting', 'promoted'].includes(chat.status)
       || chat.childId !== payload?.childId || chat.parentSessionId !== payload?.sourceSessionId) {
@@ -1062,6 +1082,7 @@ export function apply(ctx) {
       if (closing) throw new PublicError('侧聊正在关闭，追问尚未提交。请重新打开侧聊。')
       assertLifecycleWritable(chat)
       if (!isLive(chat.parentSessionId)) throw new PublicError('追问尚未提交。问题已保留，请先打开来源会话。')
+      if (residentOnly && !isLive(chat.childId)) throw new PublicError('目标侧边聊天离线，尚未发出。')
       ensureCallerAdapter(chat)
     }
     try {
@@ -1074,6 +1095,11 @@ export function apply(ctx) {
       const record = findIn(draft, chat.sidechatId)
       record.followups ??= []
       record.followups.push({ requestId, digest })
+      if (residentOnly) {
+        const transfer = draft.handoffs.find(row => row.id === transferId)
+        if (transfer.requestId !== requestId || transfer.phase !== 'preparing') throw transferError()
+        transfer.phase = 'admitting'
+      }
     })
     const refused = async message => {
       await commit(draft => {
@@ -1089,6 +1115,7 @@ export function apply(ctx) {
       return refused(error instanceof PublicError ? error.message : FOLLOWUP_UNSENT)
     }
     try {
+      if (residentOnly) residentTransfers.add(chat.childId)
       const result = await ctx.subagents.prompt({
         childSessionId: chat.childId,
         content: [{ type: 'text', text: question }],
@@ -1098,8 +1125,8 @@ export function apply(ctx) {
       if (typeof result?.messageId === 'string') return accepted(result.messageId)
     } catch (error) {
       logFailure('followup receipt', error)
-      if (FOLLOWUP_REFUSALS.has(error?.code)) return refused(FOLLOWUP_UNSENT)
-    }
+      if (FOLLOWUP_REFUSALS.has(error?.code) || (residentOnly && error instanceof PublicError)) return refused(FOLLOWUP_UNSENT)
+    } finally { if (residentOnly) residentTransfers.delete(chat.childId) }
     return { status: 'unknown' }
   })
 
@@ -1124,7 +1151,7 @@ export function apply(ctx) {
     }
     return inspectDelivery(chat, messageId)
   })
-  const deliver = payload => enqueue(payload?.sidechatId, async () => {
+  const deliver = (payload, proposal = false) => enqueue(payload?.sidechatId, async () => {
     const chat = find(payload?.sidechatId)
     if (chat === undefined || !['child', 'promoted'].includes(chat.status)
       || chat.childId !== payload?.childId || chat.parentSessionId !== payload?.targetSessionId) {
@@ -1148,7 +1175,7 @@ export function apply(ctx) {
     const legacyId = legacyDeliveryId(chat.sidechatId, text)
     const unresolved = entries.filter(entry => entry?.status !== 'not-sent'
       && (entry?.digest === digest || entry?.messageId === legacyId))
-    if (unresolved.length > 0) {
+    if (!proposal && unresolved.length > 0) {
       const snapshot = await ctx.sessionQuery.readSession(chat.parentSessionId).catch(() => undefined)
       for (const entry of unresolved) {
         const status = deliveryEvidence(snapshot, chat, entry)
@@ -1180,7 +1207,8 @@ export function apply(ctx) {
     }
     if (!online) return deliveryResponse(chat, messageId, 'not-sent', DELIVERY_OFFLINE)
     const parent = getDeliveryTargetAgent(chat.parentSessionId)
-    if (parent == null || closing || nativeArchived(chat.parentSessionId)) {
+    if (parent == null || closing || nativeArchived(chat.parentSessionId)
+      || (proposal && (endPreflights.has(chat.sidechatId) || lifecycleOf(find(chat.sidechatId)) !== 'active'))) {
       const message = closing ? DELIVERY_CLOSING
         : nativeArchived(chat.parentSessionId) ? DELIVERY_ARCHIVED : DELIVERY_OFFLINE
       await persist('not-sent', message).catch(() => {})
@@ -1190,7 +1218,7 @@ export function apply(ctx) {
       parent.followup({
         id: messageId,
         role: 'user',
-        content: [{ type: 'text', text: `【侧聊回传】\n${text}` }],
+        content: [{ type: 'text', text: DELIVERY_PREFIX + text }],
         source: { kind: 'user', rpcId: messageId },
       })
       return deliveryResponse(chat, messageId, 'queued')
@@ -1396,6 +1424,24 @@ export function apply(ctx) {
     return snapshot
   }
 
+  const childFacts = async payload => {
+    const chat = lifecycleTarget(payload)
+    const agent = ctx.agents.get(chat.childId)
+    const session = agent?.session
+    if (session?.id === chat.childId && session.header?.parentSession === chat.parentSessionId) {
+      return {
+        selection: agent.model?.current(), sandbox: ctx.get('sandboxPolicy')?.resolve({ session })?.mode,
+        approval: ctx.approval.effectivePolicy(session),
+      }
+    }
+    const snapshot = await readOwnedChild(chat)
+    const events = eventsOf(snapshot)
+    return {
+      sandbox: events.findLast(event => event.type === 'sandbox/mode')?.data?.mode,
+      approval: events.findLast(event => event.type === 'approval/policy')?.data?.policy,
+    }
+  }
+
   const recordLifecycle = (chat, lifecycle, note, turn) => commit(draft => {
     const item = findIn(draft, chat.sidechatId)
     item.lifecycle = lifecycle
@@ -1463,6 +1509,15 @@ export function apply(ctx) {
         await boundedNative(() => {
           if (ctx.agents.get(chat.childId) === agent && nativeTurn(agent.session)?.seq === turn.seq) {
             agent.cancel({ kind: 'user' }, { keepInbox: true })
+            // rc.5 parks pre-existing next-turn items on abort. Its native
+            // driver latches a wake until convergence and claims the original IDs.
+            if (agent.inbox?.nextTurn?.length && typeof agent.wakeDriver === 'function') {
+              agent.wakeDriver(true)
+              return (async () => {
+                const deadline = Date.now() + NATIVE_SETTLE_MS
+                while (nativeTurn(agent.session)?.seq === turn.seq && Date.now() < deadline) await sleep(20)
+              })()
+            }
           }
           return agent.whenIdle()
         })
@@ -1649,6 +1704,185 @@ export function apply(ctx) {
     }
   }
 
+  const transferError = () => new PublicError('转交内容、页面或目标已变化。请从原会话重新核对。')
+  const handoffRows = () => state.handoffs ?? []
+  const fromActor = agent => {
+    if (!agent?.id || agent.session?.id !== agent.id || nativeArchived(agent.id)) return []
+    const header = agent.session.header
+    if (!header || header.id !== agent.id) return []
+    if (header.origin === 'subagent') {
+      const chat = findChild(agent.id)
+      return chat && chat.parentSessionId === header.parentSession && lifecycleOf(chat) === 'active'
+        && !nativeArchived(chat.parentSessionId) ? [chat] : []
+    }
+    if (header.parentSession || findChild(agent.id)) return []
+    return state.chats.filter(chat => chat.parentSessionId === agent.id && ['child', 'promoted'].includes(chat.status)
+      && lifecycleOf(chat) === 'active')
+  }
+  const digestText = text => createHash('sha256').update(text).digest('hex')
+  const validText = text => typeof text === 'string' && text.trim() !== '' && text.length <= 12000
+  const proposalTool = 'propose_sidechat_handoff'
+  tools?.register?.({
+    name: proposalTool,
+    description: 'Propose text for the user to review in this chat. Only the user chooses a related target and authorizes sending. A proposal never sends a message.',
+    parameters: { type: 'object', additionalProperties: false, required: ['text'], properties: {
+      text: { type: 'string', description: 'Complete proposed handoff text for user review.' },
+    } },
+    output: { schema: { type: 'string' }, render: (_args, value) => [{ type: 'text', text: value }] },
+    async execute(args, exec) {
+      await ready
+      if (!validText(args?.text) || Object.keys(args).some(key => key !== 'text') || !exec.callId) throw transferError()
+      const text = args.text.trim()
+      await commit(draft => {
+        exec.signal.throwIfAborted()
+        const choices = fromActor(exec.agent)
+        if (!choices.length) throw transferError()
+        const actorId = exec.agent.id
+        const prior = draft.handoffs?.find(row => row.actorId === actorId && row.callId === exec.callId)
+        if (prior) {
+          if (prior.proposedDigest !== digestText(text)) throw transferError()
+          return NO_INDEX_CHANGE
+        }
+        const child = choices[0].childId === actorId
+        const sourceId = choices[0].parentSessionId
+        draft.handoffs ??= []
+        draft.handoffs.push({
+          id: randomUUID(), actorId, sourceId, callId: exec.callId, direction: child ? 'to-source' : 'to-child',
+          choices: choices.map(chat => ({ sidechatId: chat.sidechatId, childId: chat.childId })),
+          proposedDigest: digestText(text), text, revision: 0, status: 'pending',
+        })
+      })
+      return '转交建议已留在本会话，等待用户查看。'
+    },
+  }, { when: ({ agent }) => fromActor(agent).length > 0 })
+
+  // The native send tool resolves names relative to its real caller. Fence only
+  // tracked side chats, leaving other subagent trees to the native tool.
+  ctx.on('tools/execute', async (exec, next) => {
+    if (exec.name === 'send_message' && exec.agent && state.chats.some(chat => chat.childId)) {
+      const target = await ctx.subagents.resolveName(exec.agent, exec.arguments.agent, exec.signal)
+      if (findChild(target)) throw new PublicError('请使用转交建议，由用户确认侧边聊天目标。')
+    }
+    return next()
+  })
+
+  const transferChoices = row => row.choices.flatMap(choice => {
+    const chat = find(choice.sidechatId)
+    if (!chat || chat.childId !== choice.childId || chat.parentSessionId !== row.sourceId) return []
+    const target = row.direction === 'to-source' ? row.sourceId : chat.childId
+    return [{ id: target, title: row.direction === 'to-source' ? '来源主会话' : titleOf(chat) }]
+  })
+  const transferPrefix = row => row.direction === 'to-child' ? '【来源主会话 ' + row.actorId + ' 转交】\n'
+    : '【来自侧边聊天 ' + row.actorId + '】\n'
+  const presentTransfer = row => ({
+    id: row.id, actorId: row.actorId, sourceId: row.sourceId, direction: row.direction,
+    text: row.text, targetId: row.targetId, status: row.status === 'dispatching' ? 'unknown' : row.status,
+    revision: row.revision, choices: transferChoices(row), prefix: transferPrefix(row), messageId: row.nativeMessageId,
+  })
+  const boundTransfer = payload => {
+    const row = handoffRows().find(item => item.id === payload?.id)
+    if (!row || row.actorId !== payload.actorId || row.sourceId !== payload.sourceId) throw transferError()
+    return row
+  }
+  const chosenChat = (row, target) => {
+    const choice = row.direction === 'to-source' && target === row.sourceId ? row.choices[0]
+      : row.direction === 'to-child' ? row.choices.find(item => item.childId === target) : undefined
+    const chat = choice && find(choice.sidechatId)
+    if (!chat || chat.parentSessionId !== row.sourceId || chat.childId !== choice.childId
+      || row.actorId !== (row.direction === 'to-source' ? chat.childId : row.sourceId)) throw transferError()
+    return chat
+  }
+  const transferReceived = async (row, chat, expectedId = row.nativeMessageId) => {
+    const snapshot = row.direction === 'to-child' ? await readOwnedChild(chat)
+      : await boundedNative(() => ctx.sessionQuery.readSession(row.sourceId))
+    const header = snapshot?.session ?? snapshot?.header
+    if (header?.id !== row.targetId) return { status: 'unknown' }
+    const match = message => message?.source?.kind === 'user' && message.source.rpcId === row.requestId
+      && (row.direction !== 'to-source' || message.id === row.requestId)
+      && (expectedId === undefined || message.id === expectedId)
+      && typeof message.id === 'string' && message.content?.length === 1 && message.content[0].type === 'text'
+      && digestText(message.content[0].text) === row.wireDigest
+    const queued = new Map()
+    for (const event of eventsOf(snapshot).slice(snapshot.inheritedEventCount ?? 0)) {
+      if (event.type === 'user/message' && match(event.data)) return { status: 'received', nativeMessageId: event.data.id }
+      if (event.type === 'agent/inbox/spliced') {
+        const { target, start, removedCount = 0, inserted = [] } = event.data
+        if (!queued.has(target)) queued.set(target, [])
+        queued.get(target).splice(start, removedCount, ...inserted)
+      }
+    }
+    const item = [...queued.values()].flat().find(match)
+    return item ? { status: 'queued', nativeMessageId: item.id } : { status: 'unknown' }
+  }
+  const updateTransfer = (id, changes) => commit(draft => {
+    const row = draft.handoffs.find(item => item.id === id)
+    Object.assign(row, changes, { revision: row.revision + 1 })
+  })
+  const handleTransfer = (method, payload) => enqueue('handoff:' + payload?.id, async () => {
+    const row = boundTransfer(payload)
+    const view = () => presentTransfer(boundTransfer(payload))
+    if (row.revision !== payload.revision) throw transferError()
+    if (method === 'handoffCancel') {
+      if (!['pending', 'not-sent'].includes(row.status)) throw transferError()
+      await updateTransfer(row.id, { status: 'cancelled' })
+      return view()
+    }
+    const chat = chosenChat(row, method === 'handoffCheck' ? row.targetId : payload.targetId)
+    if (method === 'handoffCheck') {
+      if (['queued', 'dispatching', 'unknown'].includes(row.status)) {
+        const proof = row.direction === 'to-child' && row.phase === 'preparing'
+          ? { status: 'not-sent' }
+          : await transferReceived(row, chat).catch(() => ({ status: 'unknown' }))
+        await updateTransfer(row.id, proof)
+      }
+      return view()
+    }
+    if (!['pending', 'not-sent'].includes(row.status) || !validText(payload.text)
+      || (row.targetId && row.targetId !== payload.targetId)) throw transferError()
+    const text = payload.text.trim()
+    const toChild = row.direction === 'to-child'
+    const body = transferPrefix(row) + text
+    const requestId = randomUUID()
+    const targetId = payload.targetId
+    const stamp = { targetId, text, requestId, digest: digestText(text),
+      wireDigest: digestText(toChild ? body : DELIVERY_PREFIX + body) }
+    // Bind the exact pair and bytes durably before handing the request to either queue.
+    try {
+      await updateTransfer(row.id, { ...stamp, status: 'dispatching', ...(toChild ? { phase: 'preparing' } : {}) })
+    } catch (error) {
+      logFailure('handoff reservation', error)
+      throw new PublicError('转交尚未发出。发送记录暂时无法保存，原建议已保留，可以重新确认。')
+    }
+    let status = 'unknown'
+    let validated = false
+    try {
+      await readOwnedChild(chat)
+      validated = true
+      if (!['child', 'promoted'].includes(chat.status) || lifecycleOf(chat) !== 'active'
+        || nativeArchived(row.sourceId) || !isLive(row.sourceId) || (toChild && !isLive(targetId))) {
+        status = 'not-sent'
+      } else {
+        const result = toChild
+          ? await followup({ sidechatId: chat.sidechatId, sourceSessionId: row.sourceId, childId: targetId,
+            requestId, question: body }, row.id)
+          : await deliver({ sidechatId: chat.sidechatId, childId: chat.childId, targetSessionId: targetId,
+            messageId: requestId, text: body }, true)
+        if (['not-submitted', 'not-sent'].includes(result.status)) status = 'not-sent'
+        else if (result.status !== 'unknown') {
+          const proof = await transferReceived(boundTransfer(payload), chat, result.messageId)
+          await updateTransfer(row.id, proof)
+          return view()
+        }
+      }
+    } catch (error) {
+      if (!validated || (toChild && boundTransfer(payload).phase === 'preparing')) status = 'not-sent'
+      logFailure('handoff receipt', error)
+    }
+    await updateTransfer(row.id, { status })
+    return view()
+  })
+
+
   const runCascadeCheck = receipt =>
     track(reconcileCascadeDeletion(receipt)).catch(error => logFailure('cascade index reconciliation', error))
   ctx.on('sidechat/cascade-delete-confirmed', receipt => {
@@ -1664,6 +1898,13 @@ export function apply(ctx) {
       throw new PublicError('暂时无法打开侧聊记录。原记录会保留，请稍后重试。')
     }
     switch (method) {
+      case 'handoffList':
+        return handoffRows().filter(row => row.actorId === payload?.actorId && row.sourceId === payload?.sourceId
+          && (row.direction === 'to-child' || findChild(row.actorId)?.parentSessionId === row.sourceId)).map(presentTransfer)
+      case 'handoffCancel':
+      case 'handoffConfirm':
+      case 'handoffCheck': return track(handleTransfer(method, payload))
+      case 'childFacts': return childFacts(payload)
       case 'create': return track(create(payload))
       case 'followup': return track(followup(payload))
       case 'deliver': return track(deliver(payload))

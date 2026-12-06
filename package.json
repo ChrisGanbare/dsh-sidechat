@@ -1,6 +1,6 @@
 {
   "name": "@local/dsh-sidechat",
-  "version": "0.2.2",
+  "version": "0.3.0",
   "private": true,
   "os": ["win32"],
   "description": "Follow up in a side chat, add findings to your main chat draft, or save a separate conversation.",

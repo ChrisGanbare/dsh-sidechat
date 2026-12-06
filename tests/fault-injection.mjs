@@ -1,6 +1,6 @@
 // Fault-injection checks for the sidechat Host.
 // Run: node tests/fault-injection.mjs
-import { mkdtemp, mkdir, readFile, rm, stat, writeFile } from 'node:fs/promises'
+import { mkdtemp, mkdir, readFile, rename, rm, rmdir, stat, writeFile } from 'node:fs/promises'
 import { readFileSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
@@ -49,6 +49,7 @@ async function createHarness(chats, options = {}) {
   const listeners = new Map()
   let runtimeContext
   let rpcHandler
+  let transferTool
   let toolGuard
   const agents = new Map()
   const events = new Map()
@@ -175,6 +176,7 @@ async function createHarness(chats, options = {}) {
       context: contribution => { runtimeContext = contribution.text },
     },
     tools: {
+      register: (definition, options) => { transferTool = { definition, options } },
       guard: fn => { toolGuard = fn; return () => { toolGuard = undefined } },
     },
     extend: value => ({
@@ -327,6 +329,7 @@ async function createHarness(chats, options = {}) {
     resolveIdle: () => resolveIdle?.(),
     workspaces,
     manager,
+    transferTool: () => transferTool,
     guardTool: (name, id) => toolGuard?.({ name, agent: { id } }),
     contextFor: id => runtimeContext({ agent: { id } }),
     endTurn: id => listeners.get('session/event')({ id }, { type: 'turn/end' }),
@@ -341,6 +344,104 @@ async function createHarness(chats, options = {}) {
 
 const tests = []
 const test = (name, fn) => tests.push({ name, fn })
+
+test('handoff proposal uses the native actor, rejects unrelated and stale targets, and cancels without sending', async () => {
+  const h = await createHarness([baseChat(), baseChat({ sidechatId: 's2', childId: 'c2' }),
+    baseChat({ sidechatId: 'sb', parentSessionId: 'pb', childId: 'cb' })], { nativeLifecycle: true, childEvents: [] })
+  try {
+    await h.call('health')
+    const actor = { id: 'p1', session: { id: 'p1', header: { id: 'p1' } } }
+    const exec = { agent: actor, callId: 'same-call', signal: new AbortController().signal }
+    const tool = h.transferTool()
+    assert.equal(tool.options.when({ agent: { id: 'bad', session: { id: 'bad', header: { id: 'bad' } } } }), false)
+    await assert.rejects(tool.definition.execute({ text: 'proposal', targetId: 'cb' }, exec))
+    await Promise.all([1, 2].map(() => tool.definition.execute({ text: 'proposal' }, exec)))
+    const binding = { actorId: 'p1', sourceId: 'p1' }
+    const list = await h.call('handoffList', binding)
+    assert.equal(list.length, 1)
+    const row = list[0], req = { ...binding, id: row.id, revision: row.revision, targetId: 'cb', text: 'edited' }
+    assert.deepEqual(row.choices.map(v => v.id), ['c1','c2'])
+    await assert.rejects(h.call('handoffConfirm', req))
+    await assert.rejects(h.call('handoffConfirm', { ...req, actorId: 'pb', targetId: 'c1' }))
+    assert.equal((await h.call('handoffCancel', req)).status, 'cancelled')
+    await assert.rejects(h.call('handoffConfirm', { ...req, targetId: 'c1' }))
+    assert.equal(h.calls.continuations.length + h.calls.followup.length, 0)
+  } finally { await h.cleanup() }
+})
+
+test('offline or archived child remains unsent and never creates, wakes or substitutes another child', async () => {
+  const h = await createHarness([baseChat()], { childOffline: true, childEvents: [], headers: { c1: { id:'c1', origin:'subagent', parentSession:'p1' } } })
+  try {
+    await h.call('health')
+    const binding = { actorId: 'p1', sourceId: 'p1' }
+    await h.transferTool().definition.execute({ text: 'one' }, { agent: { id:'p1', session:{id:'p1',header:{id:'p1'}} },
+      callId:'offline', signal:new AbortController().signal })
+    const [row] = await h.call('handoffList', binding)
+    const req = { ...binding, id:row.id, revision:row.revision, targetId:'c1', text:'final' }
+    const offline = await h.call('handoffConfirm', req)
+    assert.equal(offline.status, 'not-sent')
+    h.archived.push('c1')
+    const denied = await h.call('handoffConfirm', { ...req, revision:offline.revision })
+    assert.equal(denied.status, 'not-sent')
+    assert.equal(h.calls.activation + h.calls.restore.length + h.calls.continuations.length, 0)
+    assert.equal((await h.call('handoffList', binding)).length, 1)
+  } finally { await h.cleanup() }
+})
+
+test('two concurrent confirmations admit once, preserve edited bytes, and reconcile the same native queue item', async () => {
+  const h = await createHarness([baseChat()], { nativeLifecycle:true, childEvents:[], events:{p1:[]}, deliveryQueue:true, deliveryUnknown:true })
+  try {
+    await h.call('health')
+    const binding={actorId:'c1',sourceId:'p1'}
+    await h.transferTool().definition.execute({text:'draft'}, {agent:{id:'c1',session:{id:'c1',header:{id:'c1',origin:'subagent',parentSession:'p1'}}},
+      callId:'up',signal:new AbortController().signal})
+    const [row]=await h.call('handoffList',binding)
+    const req={...binding,id:row.id,revision:row.revision,targetId:'p1',text:'edited'}
+    const result=await Promise.allSettled([h.call('handoffConfirm',req), h.call('handoffConfirm',req)])
+    assert.equal(result.filter(v=>v.status==='fulfilled').length,1)
+    const unknown=result.find(v=>v.status==='fulfilled').value
+    assert.equal(unknown.status,'unknown')
+    assert.equal(h.calls.followup.length,1)
+    const message=h.calls.followup[0]
+    assert.equal(message.content[0].text,'【侧边聊天回传】\n'+row.prefix+'edited')
+    const queued=await h.call('handoffCheck',{...req,revision:unknown.revision})
+    assert.equal(queued.status,'queued')
+    h.append('p1','user/message',message)
+    const received=await h.call('handoffCheck',{...req,revision:queued.revision})
+    assert.equal(received.status,'received')
+    assert.equal(received.messageId,message.id)
+    assert.equal(h.calls.followup.length,1)
+  } finally { await h.cleanup() }
+})
+
+test('handoff reservation write failure proves unsent, preserves the proposal, and verifies exact parent message identity', async () => {
+  const h = await createHarness([baseChat()], { nativeLifecycle:true, childEvents:[], events:{p1:[]}, deliveryUnknown:true })
+  try {
+    await h.call('health')
+    const binding={actorId:'c1',sourceId:'p1'}
+    await h.transferTool().definition.execute({text:'safe'}, {agent:{id:'c1',session:{id:'c1',header:{id:'c1',origin:'subagent',parentSession:'p1'}}},
+      callId:'write-test',signal:new AbortController().signal})
+    const [row]=await h.call('handoffList',binding)
+    const req={...binding,id:row.id,revision:row.revision,targetId:'p1',text:'reviewed'}
+    const path=join(h.indexDir,'index.json'), backup=join(h.indexDir,'hold.json')
+    await rename(path,backup)
+    await mkdir(path)
+    try {
+      await assert.rejects(h.call('handoffConfirm',req), /尚未发出/)
+      assert.equal(h.calls.followup.length,0)
+      assert.equal((await h.call('handoffList',binding))[0].status,'pending')
+    } finally { await rmdir(path); await rename(backup,path) }
+    const uncertain=await h.call('handoffConfirm',req)
+    const message=h.calls.followup[0]
+    h.append('p1','user/message',{...message,id:'unrelated-native-id'})
+    const unmatched=await h.call('handoffCheck',{...req,revision:uncertain.revision})
+    assert.equal(unmatched.status,'unknown')
+    h.append('p1','user/message',message)
+    const received=await h.call('handoffCheck',{...req,revision:unmatched.revision})
+    assert.equal(received.messageId,message.id)
+    assert.equal(h.calls.followup.length,1)
+  } finally { await h.cleanup() }
+})
 
 const deliveryRequest = { sidechatId: 's1', childId: 'c1', targetSessionId: 'p1', messageId: 'd1', text: 'done' }
 const deliveryCheck = { sidechatId: 's1', messageId: 'd1' }
@@ -672,6 +773,25 @@ test('first user message must exactly match the prompt, including whitespace', a
   } finally { await h.cleanup() }
 })
 
+test('selected file paths remain in the exact first prompt and out of the visible title', async () => {
+  const h = await createHarness([])
+  try {
+    const question = '请看这里，侧聊是问题原文的一部分'
+    const request = { sidechatId: 'file-reference', sourceSessionId: 'p1', question,
+      fileReferences: ['D:\\Synthetic\\one.txt', 'D:\\Synthetic\\image sample.png'] }
+    const created = await h.call('create', request)
+    assert.equal(created.title, question)
+    assert.deepEqual(h.calls.prompts.at(-1).prompt, [{
+      type: 'text', text: question + '\n\n@D:\\Synthetic\\one.txt @"D:\\Synthetic\\image sample.png"',
+    }])
+    assert.equal((await h.call('create', request)).childId, created.childId)
+    await assert.rejects(h.call('create', { ...request, fileReferences: [] }), /另一条问题/)
+    await assert.rejects(h.call('create', { ...request, fileReferences: ['relative.png'] }), /引用路径不可用/)
+    assert.equal(h.calls.activation, 1)
+    assert.equal(h.calls.followup.length, 0)
+  } finally { await h.cleanup() }
+})
+
 test('offline delivery stays not-sent until an explicit retry after reconnect', async () => {
   const h = await createHarness([baseChat()], { sourceOffline: true })
   try {
@@ -687,7 +807,7 @@ test('offline delivery stays not-sent until an explicit retry after reconnect', 
     assert.equal(h.calls.followup.length, 1)
     assert.deepEqual(h.calls.followup[0], {
       id: 'd1', role: 'user',
-      content: [{ type: 'text', text: '【侧聊回传】\ndone' }],
+      content: [{ type: 'text', text: '【侧边聊天回传】\ndone' }],
       source: { kind: 'user', rpcId: 'd1' },
     })
   } finally { await h.cleanup() }
@@ -724,8 +844,8 @@ test('only a matching target transcript event proves received and allows explici
     assert.equal((await h.call('deliveryStatus', deliveryCheck)).status, 'unknown')
     assert.equal((await h.call('deliver', { ...deliveryRequest, messageId: 'retry-unknown' })).messageId, 'd1')
     assert.equal(h.calls.followup.length, 1)
-    history.push({ type: 'user/message', data: first })
-    assert.equal((await h.call('deliveryStatus', deliveryCheck)).status, 'received')
+    history.push({ type: 'user/message', data: { ...first, content: [{ type: 'text', text: '【侧聊回传】\ndone' }] } })
+    assert.equal((await h.call('deliveryStatus', deliveryCheck)).status, 'received', 'acknowledges the previous release prefix')
     assert.equal((await h.call('deliver', deliveryRequest)).status, 'received')
     assert.equal((await h.call('deliver', { ...deliveryRequest, messageId: 'explicit-new' })).status, 'queued')
     assert.equal(h.calls.followup.length, 2)

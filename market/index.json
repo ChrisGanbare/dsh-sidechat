@@ -2,11 +2,11 @@
   "format": 1,
   "title": {
     "en": "Side chats",
-    "zh": "侧聊"
+    "zh": "侧边聊天"
   },
   "description": {
     "en": "Start a side chat, return findings to your main chat, or save it as a separate conversation.",
-    "zh": "发起侧聊，把结果带回主会话，或保存为独立会话。"
+    "zh": "发起侧边聊天，把结果带回主会话，或保存为独立会话。"
   },
   "metadata": {},
   "plugins": [
@@ -14,11 +14,11 @@
       "name": "@local/dsh-sidechat",
       "title": {
         "en": "Side chats",
-        "zh": "侧聊"
+        "zh": "侧边聊天"
       },
       "description": {
         "en": "Start a side chat, return findings to your main chat, or save it as a separate conversation.",
-        "zh": "发起侧聊，把结果带回主会话，或保存为独立会话。"
+        "zh": "发起侧边聊天，把结果带回主会话，或保存为独立会话。"
       },
       "icon": "../icon.svg",
       "author": "ChrisGanbare",
