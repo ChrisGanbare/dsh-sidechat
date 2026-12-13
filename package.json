@@ -1,6 +1,6 @@
 {
   "name": "@local/dsh-sidechat",
-  "version": "0.3.0",
+  "version": "0.3.1",
   "private": true,
   "os": ["win32"],
   "description": "Follow up in a side chat, add findings to your main chat draft, or save a separate conversation.",
@@ -9,7 +9,7 @@
   "keywords": ["dsh", "dsh-plugin", "sidechat", "deepseek-harness"],
   "type": "module",
   "scripts": { "test": "node tests/fault-injection.mjs" },
-  "engines": { "dsh": "0.2.2-rc.5" },
+  "engines": { "dsh": "0.2.2-rc.5 || 0.3.0-rc.1" },
   "exports": {
     ".": "./index.js",
     "./client": "./client.js",

@@ -53,6 +53,54 @@ const FOLLOWUP_REFUSALS = new Set([
 // Only errors authored by this plugin may cross the RPC boundary verbatim.
 class PublicError extends Error {}
 
+const MAX_ATTACHMENT_BYTES = 12 * 1024 * 1024
+const IMAGE_UNSUPPORTED = '当前模型不支持图片。请移除图片，或在主会话选择支持图片的模型后新建侧聊。'
+const INVALID_UPLOAD = '附件无效或超限。请重新选择，最多 8 个，共 12 MB。'
+
+// Only take bytes from the sender. Never accept paths, stored references or client-chosen attachment IDs.
+function uploadsOf(payload) {
+  const parts = payload.attachments ?? []
+  if (!Array.isArray(parts) || parts.length > 8) throw new PublicError(INVALID_UPLOAD)
+  let remaining = MAX_ATTACHMENT_BYTES
+  return parts.map(part => {
+    const { name, data, mediaType } = part ?? {}
+    if (typeof name !== 'string' || !name.trim() || name.length > 255 || /[\\/:*?"<>|\x00-\x1f]/u.test(name)
+      || typeof data !== 'string' || data.length > Math.ceil(remaining / 3) * 4
+      || (mediaType !== undefined && !['image/png', 'image/jpeg', 'image/gif', 'image/webp'].includes(mediaType))) {
+      throw new PublicError(INVALID_UPLOAD)
+    }
+    const bytes = Buffer.from(data, 'base64')
+    remaining -= bytes.length
+    if (remaining < 0 || bytes.toString('base64') !== data) throw new PublicError(INVALID_UPLOAD)
+    return mediaType ? { type: 'image', mediaType, name, data } : { type: 'file', name, data }
+  })
+}
+
+function uploadDigest(parts) {
+  return parts.length ? createHash('sha256').update(JSON.stringify(parts)).digest('hex') : undefined
+}
+
+function attachmentKeys(content) {
+  return content.slice(1).map(block => [block.type, block.attachment?.attachmentId, block.attachment?.name])
+}
+
+function sameAttachments(chat, content) {
+  return Array.isArray(content) && content.length > 0
+    && JSON.stringify(attachmentKeys(content)) === JSON.stringify(chat.attachmentKeys ?? [])
+}
+
+// 0.3.0-rc.1 wraps the initial spawn task in a native relay from the
+// owning root. Strip only this exact envelope for matching and title selection.
+// Keep native IDs, attribution and the stored event unchanged.
+function initialContent(chat, message) {
+  const { source, content } = message ?? {}
+  if (source?.kind !== 'agent-message') return content
+  if (source.form !== 'relay' || !chat.parentSessionId || source.senderSessionId !== chat.parentSessionId
+    || !Array.isArray(content) || content[0]?.type !== 'text'
+    || content[0].text !== 'Agent lead sent a message: ') return undefined
+  return content.slice(1)
+}
+
 const CREATE_UNKNOWN = '创建未确认。草稿已保留，请核对创建状态。'
 const CREATE_UNSENT = '问题尚未提交。草稿已保留，可重新发送或放弃。'
 const SAVE_UNKNOWN = '保存尚未确认。原保存记录已保留，请核对保存结果。'
@@ -263,7 +311,7 @@ function completedRounds(events, throughSeq) {
   return { rounds, snapshot: { throughSeq: last.seq, completedTurns: rounds.length }, time: last.time }
 }
 
-function promotionSeed(events, cut) {
+function promotionSeed(events, cut, chat) {
   const seed = []
   const remap = new Map()
   // Keep the completed interactions. Inbox mutations, subagent identity, and
@@ -302,10 +350,13 @@ function promotionSeed(events, cut) {
       })
     }
   }
-  const firstUser = seed.find(event => event.type === 'user/message' && event.data?.source?.kind === 'user')
+  const firstId = chat.activationMessageId ?? chat.messageId
+  const firstUser = seed.find(event => event.type === 'user/message'
+    && (event.data?.source?.kind === 'user' || (firstId && event.data?.id === firstId)))
+  const firstContent = initialContent(chat, firstUser?.data)
   seed.push({
     type: 'session/title', seq: seed.length, time: cut.time,
-    data: { title: titleOf({ question: textOf(firstUser?.data) }), messageSeqs: [], source: { kind: 'user' } },
+    data: { title: titleOf({ question: textOf({ content: firstContent }) }), messageSeqs: [], source: { kind: 'user' } },
   })
   seed.push({ type: 'session/end-seed', seq: seed.length, time: cut.time, data: { inherited: true } })
   return seed
@@ -647,7 +698,12 @@ export function apply(ctx) {
     }
     assertLifecycleWritable(chat)
   }
+  const firstReceipt = chat => {
+    const id = chat.activationMessageId ?? chat.messageId
+    return typeof id === 'string' && id ? { activationMessageId: id } : {}
+  }
   const describe = chat => ({
+    ...firstReceipt(chat),
     sidechatId: chat.sidechatId,
     parentSessionId: chat.parentSessionId,
     childId: chat.childId,
@@ -724,11 +780,11 @@ export function apply(ctx) {
       if (first?.type !== 'agent/inbox/spliced' || target !== 'next-turn' || start !== 0 || removedCount !== 0
         || !Array.isArray(inserted) || inserted.length !== 1) return undefined
       const [message] = inserted
-      const content = message?.content
+      const content = initialContent(chat, message)
       if (typeof message?.id !== 'string' || message.id === ''
-        || message.source?.kind !== 'user' || message.source.rpcId !== undefined
+        || !['user', 'agent-message'].includes(message.source?.kind) || message.source.rpcId !== undefined
         || typeof chat.prompt !== 'string' || chat.prompt.trim() === ''
-        || !Array.isArray(content) || content.length !== 1
+        || !sameAttachments(chat, content)
         || content[0]?.type !== 'text' || content[0].text !== chat.prompt) return undefined
       return message.id
     } catch {
@@ -745,8 +801,8 @@ export function apply(ctx) {
       if (activationId !== undefined) {
         const activation = events.find(event => event?.type === 'user/message' && event.data?.id === activationId)
         if (activation === undefined) return false
-        const content = activation.data?.content
-        if (!Array.isArray(content) || content.length !== 1 || content[0]?.type !== 'text') return false
+        const content = initialContent(chat, activation.data)
+        if (!sameAttachments(chat, content) || content[0]?.type !== 'text') return false
         const text = content[0].text
         if (typeof text !== 'string' || text.trim() === '') return false
         if (typeof chat.prompt === 'string' && chat.prompt.trim() !== '') return text === chat.prompt
@@ -757,7 +813,7 @@ export function apply(ctx) {
       return events.some(event => {
         if (event?.type !== 'user/message') return false
         const content = event.data?.content
-        return Array.isArray(content) && content.length === 1
+        return sameAttachments(chat, content)
           && content[0]?.type === 'text' && content[0].text === chat.prompt
       })
     } catch {
@@ -892,6 +948,31 @@ export function apply(ctx) {
     return run
   }
 
+  // Both paths are in-process. The remote child wire only accepts encoded images and text.
+  // Promote documents via the same Host store as the main editor, never via its session.
+  async function prepareContent(text, uploads, source) {
+    const content = [{ type: 'text', text }]
+    if (!uploads.length) return content
+    const store = ctx.get('attachments')
+    if (!store) throw new PublicError('附件服务不可用。请稍后再试或移除附件。')
+    try {
+      if (source && uploads.some(part => part.type === 'image')) {
+        const { provider, model } = source.session.requestHeader?.()?.config ?? source.options ?? {}
+        const info = provider && model && await ctx.get('llm')?.resolveModelInfo(provider, model, new AbortController().signal)
+        if (!info?.inputModalities?.includes('image')) throw new PublicError(IMAGE_UNSUPPORTED)
+      }
+      for (const part of uploads) {
+        if (part.type === 'image') content.push(part)
+        else content.push({ type: 'file', attachment: await store.admitEncodedFile({ name: part.name, data: part.data }) })
+      }
+      // startActivation takes durable blocks. prompt does its own admission and model check.
+      return source ? await store.admitPromptContent(content) : content
+    } catch (error) {
+      if (error instanceof PublicError) throw error
+      throw new PublicError('附件处理失败，未发送。请检查文件格式、大小和模型能力，或移除附件。')
+    }
+  }
+
   const createInner = async payload => {
     const sidechatId = typeof payload?.sidechatId === 'string' && payload.sidechatId !== '' ? payload.sidechatId : randomUUID()
     const requestedQuestion = typeof payload?.question === 'string' ? payload.question.trim() : ''
@@ -903,8 +984,10 @@ export function apply(ctx) {
     }
     const mentions = fileReferences.map(path => /\s/u.test(path) ? '@"' + path + '"' : '@' + path)
     const requestedPrompt = mentions.length === 0 ? requestedQuestion : requestedQuestion + '\n\n' + mentions.join(' ')
+    const uploads = uploadsOf(payload)
+    const attachmentDigest = uploadDigest(uploads)
     const conflictingQuestion = chat => {
-      return chat.question !== requestedQuestion
+      return chat.question !== requestedQuestion || chat.attachmentDigest !== attachmentDigest
         || ((fileReferences.length > 0 || chat.hasFileReferences === true) && chat.prompt !== requestedPrompt)
     }
     let existing = find(sidechatId)
@@ -964,6 +1047,13 @@ export function apply(ctx) {
       ? ''
       : contextText(await readEvents(sourceSessionId), mode, throughSeq)
     const reference = referenceText(context, quote)
+    let prompt
+    try {
+      prompt = await prepareContent(requestedPrompt, uploads, source)
+    } catch (error) {
+      if (error instanceof PublicError) return { status: 'not-submitted', message: error.message }
+      throw error
+    }
     const childId = randomUUID()
     const runId = randomUUID().slice(0, 8)
     const cwd = source.session.header.cwd
@@ -978,6 +1068,7 @@ export function apply(ctx) {
       mode,
       question: requestedQuestion,
       prompt: requestedPrompt,
+      ...(attachmentDigest ? { attachmentDigest, attachmentKeys: attachmentKeys(prompt) } : {}),
       ...(fileReferences.length === 0 ? {} : { hasFileReferences: true }),
       createdAt: Date.now(),
       status: 'creating',
@@ -1001,7 +1092,7 @@ export function apply(ctx) {
         childId,
         label: `sidechat:${sidechatId}`,
         name: `sidechat-${runId}`,
-        prompt: [{ type: 'text', text: requestedPrompt }],
+        prompt,
         ...(cwd === undefined ? {} : { cwd }),
         delivery: 'caller',
         signal: controller.signal,
@@ -1061,6 +1152,8 @@ export function apply(ctx) {
       throw new PublicError('未提交追问。请重新打开侧聊并检查追问内容。')
     }
     const digest = createHash('sha256').update(question).digest('hex')
+    const uploads = uploadsOf(payload)
+    const attachmentDigest = uploadDigest(uploads)
     const known = chat.followups?.find(item => item.requestId === requestId)
     const accepted = async messageId => {
       await commit(draft => {
@@ -1070,7 +1163,7 @@ export function apply(ctx) {
       return { status: 'accepted', messageId }
     }
     if (known !== undefined) {
-      if (known.digest !== digest) throw new PublicError('上一条追问状态待核对。请先核对，再发送新问题。')
+      if (known.digest !== digest || (payload.checkOnly !== true && known.attachmentDigest !== attachmentDigest)) throw new PublicError('上一条追问状态待核对。请先核对，再发送新问题。')
       if (typeof known.messageId === 'string') return { status: 'accepted', messageId: known.messageId }
       if (typeof known.refusal === 'string') return { status: 'not-submitted', message: FOLLOWUP_UNSENT }
       const events = await readEvents(chat.childId).catch(() => [])
@@ -1078,6 +1171,7 @@ export function apply(ctx) {
       return messageId === undefined ? { status: 'unknown' } : accepted(messageId)
     }
     if (payload.checkOnly === true) return { status: 'not-submitted' }
+    let content
     const checkAdmission = () => {
       if (closing) throw new PublicError('侧聊正在关闭，追问尚未提交。请重新打开侧聊。')
       assertLifecycleWritable(chat)
@@ -1087,6 +1181,8 @@ export function apply(ctx) {
     }
     try {
       checkAdmission()
+      content = await prepareContent(question, uploads)
+      checkAdmission()
     } catch (error) {
       if (!(error instanceof PublicError)) logFailure('followup admission', error)
       return { status: 'not-submitted', message: error instanceof PublicError ? error.message : FOLLOWUP_UNSENT }
@@ -1094,7 +1190,7 @@ export function apply(ctx) {
     await commit(draft => {
       const record = findIn(draft, chat.sidechatId)
       record.followups ??= []
-      record.followups.push({ requestId, digest })
+      record.followups.push({ requestId, digest, ...(attachmentDigest ? { attachmentDigest } : {}) })
       if (residentOnly) {
         const transfer = draft.handoffs.find(row => row.id === transferId)
         if (transfer.requestId !== requestId || transfer.phase !== 'preparing') throw transferError()
@@ -1118,12 +1214,16 @@ export function apply(ctx) {
       if (residentOnly) residentTransfers.add(chat.childId)
       const result = await ctx.subagents.prompt({
         childSessionId: chat.childId,
-        content: [{ type: 'text', text: question }],
+        content,
         requestId,
         delivery: 'queue',
       }, new AbortController().signal)
       if (typeof result?.messageId === 'string') return accepted(result.messageId)
     } catch (error) {
+      if (error?.code === 'subagent/attachment-invalid') {
+        return refused(error.data?.reason === 'MODEL_DOES_NOT_SUPPORT_IMAGES' ? IMAGE_UNSUPPORTED
+          : '图片未发送。请检查图片格式、大小或当前模型是否支持图片。')
+      }
       logFailure('followup receipt', error)
       if (FOLLOWUP_REFUSALS.has(error?.code) || (residentOnly && error instanceof PublicError)) return refused(FOLLOWUP_UNSENT)
     } finally { if (residentOnly) residentTransfers.delete(chat.childId) }
@@ -1228,6 +1328,11 @@ export function apply(ctx) {
     }
   })
 
+  const sourceWorkspace = chat => {
+    const owners = ctx.workspaceRegistry.list().filter(item => item.sessionIds.includes(chat.parentSessionId))
+    return owners.length === 1 ? owners[0] : undefined
+  }
+  const workspaceChanged = '无法确认唯一的来源工作区，未保存。请检查主会话所属工作区后重试。'
   const promotePreview = async payload => {
     const chat = find(payload?.sidechatId)
     if (chat === undefined) throw new Error('侧聊不存在')
@@ -1252,13 +1357,12 @@ export function apply(ctx) {
     const events = await readEvents(chat.childId).catch(() => [])
     const cut = completedRounds(events)
     if (cut === null || !await firstQuestionPresent(chat, events)) return notReady('完成至少一轮侧聊后即可保存。')
-    const workspaceId = chat.promotingWorkspaceId
-      ?? ctx.workspaceRegistry.list().find(workspace => workspace.sessionIds.includes(chat.parentSessionId))?.id
-      ?? null
-    const workspaces = await inspectWorkspaces()
+    const owner = sourceWorkspace(chat)
+    if (!owner || (chat.promotingWorkspaceId && chat.promotingWorkspaceId !== owner.id)) return notReady(workspaceChanged)
+    const info = await workspaceInfo(owner)
     return {
-      status: 'ready', workspaces, workspaceId, snapshot: cut.snapshot,
-      workspaceName: chat.promotingWorkspaceName ?? workspaces.find(item => item.id === workspaceId)?.name,
+      status: 'ready', workspaces: [info], workspaceId: info.id, snapshot: cut.snapshot,
+      workspaceName: info.name, available: info.available,
     }
   }
 
@@ -1274,7 +1378,10 @@ export function apply(ctx) {
     if (attachments.length > 0 || (requireMembership && !isAttached)) {
       throw new PublicError('独立会话的工作区已变化。原保存记录会保留，请核对目标工作区。')
     }
-    if (!isAttached) await currentWorkspace.attachSession(rootId)
+    if (!isAttached) {
+      if (sourceWorkspace(chat)?.id !== workspace.id) throw new PublicError('来源工作区已变化。已保留原保存记录，请恢复来源工作区后核对。')
+      await currentWorkspace.attachSession(rootId)
+    }
     if (!ctx.workspaceRegistry.get(workspace.id)?.sessionIds.includes(rootId)) {
       throw new PublicError('尚未确认独立会话已加入原工作区。原保存记录会保留，请核对保存结果。')
     }
@@ -1339,12 +1446,12 @@ export function apply(ctx) {
     }
     if (typeof payload.workspaceId !== 'string' || payload.workspaceId === ''
       || !Number.isSafeInteger(payload.throughSeq) || payload.throughSeq < 0) {
-      throw new PublicError('请先确认目标工作区和快照范围。')
+      throw new PublicError('请先确认来源工作区和快照范围。')
     }
-    const workspace = ctx.workspaceRegistry.get(payload.workspaceId)
-    if (workspace === undefined) throw new PublicError('目标工作区不存在。侧聊记录会保留，请重新选择。')
+    const workspace = sourceWorkspace(chat)
+    if (!workspace || workspace.id !== payload.workspaceId) throw new PublicError(workspaceChanged)
     const { path: rootCwd, available } = await workspaceInfo(workspace)
-    if (!available) throw new PublicError('目标工作区不可用。侧聊记录会保留，请选择可用工作区。')
+    if (!available) throw new PublicError('来源工作区不可用。侧聊记录会保留，请恢复来源工作区后重试。')
     if (chat.promotingWorkspacePath !== undefined && rootCwd !== chat.promotingWorkspacePath) {
       throw new PublicError('原工作区已变化。保存范围已保留，请核对原工作区。')
     }
@@ -1356,7 +1463,7 @@ export function apply(ctx) {
     if (chat.promotionSnapshot !== undefined && chat.promotionSnapshot.completedTurns !== cut.snapshot.completedTurns) {
       throw new PublicError('原快照范围不可用。原保存记录已保留，请核对保存结果。')
     }
-    const seed = promotionSeed(events, cut)
+    const seed = promotionSeed(events, cut, chat)
     const selection = ctx.agentDefaultModel.currentSelection()
     const newRootId = chat.promotingRootId ?? randomUUID()
     const reserved = await commit(draft => {
@@ -1372,13 +1479,18 @@ export function apply(ctx) {
       delete current.needsUser
       return current
     })
-    if (workspacePath(ctx.workspaceRegistry.get(workspace.id)) !== rootCwd) {
+    if (workspacePath(sourceWorkspace(chat)) !== rootCwd || sourceWorkspace(chat)?.id !== workspace.id) {
       throw new PublicError('确认的工作区已不可用，尚未创建独立会话。请恢复原工作区后重试。')
     }
     assertLifecycleWritable(chat)
     // A committed reservation is safe to start with the same ID. After the
     // next commit any failure is ambiguous and recovery only inspects this ID.
     await commit(draft => { findIn(draft, chat.sidechatId).phase = 'creating-root' })
+    const owner = sourceWorkspace(chat)
+    if (owner?.id !== workspace.id || workspacePath(owner) !== rootCwd) {
+      await commit(draft => { findIn(draft, chat.sidechatId).phase = 'reserved' })
+      throw new PublicError(workspaceChanged)
+    }
     try {
       const rootHandle = await ctx.agents.create({
         sessionId: newRootId,
@@ -1930,7 +2042,7 @@ export function apply(ctx) {
         return {
           sourceSessionId: chat?.parentSessionId ?? sessionId,
           live: isLive(sessionId),
-          ...(chat === undefined ? {} : { sidechatId: chat.sidechatId, title: titleOf(chat) }),
+          ...(chat === undefined ? {} : { sidechatId: chat.sidechatId, title: titleOf(chat), ...firstReceipt(chat) }),
         }
       }
       case 'listSource': {

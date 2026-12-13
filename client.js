@@ -5,12 +5,14 @@ window.__ModuleLoader__.load({
   factory(require) {
     const React = require('react')
     const { Button, IconClockOutlineRegular, IconPaperclipOutlineRegular, IconPlusOutlineMedium,
+      IconCompactOutlineRegular, IconDataOutlineRegular, IconDownloadOutlineRegular,
       Menu, MenuItemButton, Tooltip } = require('@deepseek-ai/dsh-client-ui-primitives')
     const h = React.createElement
     const { useState } = React
 
     const drafts = new Map()
     const childParents = new Map()
+    const firstReceipts = new Map()
     const childTitles = new Map()
     const followupInputs = new Map()
     const pendingDrafts = new Map()
@@ -103,11 +105,6 @@ window.__ModuleLoader__.load({
       'not-sent': '未发出', 'queued': '已入队',
       'received': '主会话已收到', 'unknown': '结果未知',
     }
-    const deliveryRetryNotes = new Map([
-      ['来源主会话离线，尚未发出。重新打开来源后可以重试。', '来源主会话离线。内容已保留，请打开来源主会话后重试。'],
-      ['侧聊正在关闭，尚未发出。重新打开侧聊后可以重试。', '侧边聊天正在关闭。内容已保留，请重新打开侧边聊天后重试。'],
-      ['来源会话已归档，尚未发出。恢复来源后可以重试。', '来源会话已归档。内容已保留，请恢复来源会话后重试。'],
-    ])
     const followupRetryNotes = new Map([
       ['追问尚未提交。问题已保留，请先打开来源会话。', '追问尚未提交。问题已保留，请先打开来源会话。'],
       ['侧聊正在关闭，追问尚未提交。请重新打开侧聊。', '侧边聊天正在关闭。问题已保留，请重新打开侧边聊天后重试。'],
@@ -129,7 +126,6 @@ window.__ModuleLoader__.load({
       ['已停止本轮，已排队追问按宿主规则保留', '已停止本轮，排队追问可继续'],
       ['本轮已结束', '本轮已结束'],
       ['宿主已确认该轮结束', '本轮已结束'],
-      ['已恢复原侧聊会话', '已恢复原侧边聊天会话'],
     ])
     const lifecycleFailures = {
       lifecycleState: '暂时无法核对侧边聊天状态。记录会保留，请稍后核对状态。',
@@ -145,11 +141,6 @@ window.__ModuleLoader__.load({
         background: 'var(--dsw-alias-bg-layer-1, Canvas)', border: '1px solid var(--dsw-alias-border-l3, #888)',
         boxShadow: '0 8px 24px rgba(0,0,0,.28)',
         maxWidth: 'min(360px, calc(100vw - 24px))', flexWrap: 'wrap',
-      },
-      menuButton: {
-        border: '1px solid transparent', borderRadius: 7, padding: '6px 10px', cursor: 'pointer',
-        background: 'transparent', color: 'var(--dsw-alias-label-primary, CanvasText)',
-        fontSize: 13, fontWeight: 500, whiteSpace: 'nowrap',
       },
       tab: {
         display: 'flex', flexDirection: 'column', width: '100%', height: '100%',
@@ -171,11 +162,13 @@ window.__ModuleLoader__.load({
         color: 'var(--dsw-alias-label-primary, #1d1d1b)', fontSize: '12px', whiteSpace: 'nowrap',
       },
       dialog: {
-        width: 'min(500px, calc(100vw - 32px))', boxSizing: 'border-box', padding: '20px',
+        width: 'min(428px, calc(100vw - 32px))', boxSizing: 'border-box', padding: '18px 20px',
+        fontFamily: 'var(--dsw-font-family, sans-serif)', fontSize: '13px', lineHeight: '20px',
+        maxHeight: 'calc(100dvh - 32px)', overflowWrap: 'anywhere',
         border: '1px solid var(--dsw-alias-border-l3, #888)', borderRadius: '12px',
         background: 'var(--dsw-alias-bg-layer-1, Canvas)', color: 'var(--dsw-alias-label-primary, CanvasText)',
       },
-      dialogTitle: { fontSize: '16px', margin: '0 0 12px' },
+      dialogTitle: { fontSize: '15px', fontWeight: 600, lineHeight: '22px', margin: '0 0 14px' },
       dialogActions: {
         display: 'flex', alignItems: 'center', justifyContent: 'flex-end',
         flexWrap: 'wrap', gap: '8px', marginTop: '12px',
@@ -185,17 +178,6 @@ window.__ModuleLoader__.load({
         overflow: 'hidden',
       },
       draft: { padding: 16, display: 'flex', flexDirection: 'column', gap: 10, height: '100%', boxSizing: 'border-box' },
-      quote: {
-        display: 'grid', gridTemplateColumns: 'minmax(0, 1fr) auto', alignItems: 'start',
-        gap: '4px 8px', minWidth: 0, padding: '6px 8px', fontSize: 12,
-        border: '1px solid var(--dsw-alias-border-l2, GrayText)', borderRadius: 8,
-        color: 'var(--dsw-alias-label-primary, CanvasText)',
-        background: 'var(--dsw-alias-bg-layer-2, var(--dsw-alias-bg-base, Canvas))',
-      },
-      quoteBody: {
-        gridColumn: '1 / -1', minWidth: 0, maxHeight: 68, overflow: 'auto',
-        whiteSpace: 'pre-wrap', overflowWrap: 'anywhere',
-      },
       textarea: {
         width: '100%', minHeight: 120, resize: 'vertical', boxSizing: 'border-box',
         border: '1px solid var(--dsw-alias-border-l2, #d8d4ca)', borderRadius: 8,
@@ -204,6 +186,8 @@ window.__ModuleLoader__.load({
       },
       row: { display: 'flex', gap: 8, alignItems: 'center', flexWrap: 'wrap' },
       closeNotice: {
+        width: 'fit-content', alignSelf: 'center', boxSizing: 'border-box', maxWidth: 'min(42rem, calc(100% - 24px))',
+        margin: '4px auto', overflowWrap: 'anywhere', fontFamily: 'var(--dsw-font-family, sans-serif)', lineHeight: '20px',
         display: 'flex', alignItems: 'center', flexWrap: 'wrap', gap: 8, padding: '6px 10px',
         border: '1px solid var(--dsw-alias-border-l2, #d8d4ca)', borderRadius: 8,
         background: 'var(--dsw-alias-bg-layer-1, Canvas)',
@@ -264,6 +248,36 @@ window.__ModuleLoader__.load({
     }
 
     const composerCss = `
+      .dsh-sc-selection {
+        display: inline-flex; align-items: stretch; max-width: 100%; box-sizing: border-box;
+        color: var(--dsw-alias-label-primary, CanvasText); background: var(--dsw-alias-bg-layer-1, Canvas);
+        border: 1px solid var(--dsw-alias-border-l3, ButtonBorder); border-radius: 10px;
+        overflow: hidden; box-shadow: 0 2px 9px rgb(0 0 0 / 14%);
+      }
+      .dsh-sc-selection > button {
+        appearance: none; border: 0; border-radius: 0; margin: 0; padding: 4px 8px;
+        font: 500 13px/20px var(--dsw-font-family, sans-serif); color: inherit;
+        background: transparent; white-space: nowrap; cursor: pointer;
+      }
+      .dsh-sc-selection > button + button { border-inline-start: 1px solid var(--dsw-alias-border-l3, ButtonBorder); }
+      .dsh-sc-selection > button:is(:hover, :focus-visible):enabled { background: color-mix(in srgb, currentColor 11%, transparent); }
+      .dsh-sc-selection > button:active:enabled { background: color-mix(in srgb, currentColor 18%, transparent); }
+      .dsh-sc-selection > button:focus-visible { outline: 2px solid var(--dsw-focus-ring-color, Highlight); outline-offset: -2px; }
+      .dsh-sc-selection > button:disabled { opacity: .5; cursor: default; }
+      .dsh-sc-modal p { margin: 8px 0; }
+      .dsh-sc-modal button { font-family: inherit; line-height: 18px; min-inline-size: 62px; }
+      .dsh-sc-modal button:focus-visible, .dsh-sc-meta summary:focus-visible {
+        outline: 2px solid var(--dsw-focus-ring-color, Highlight); outline-offset: 2px;
+      }
+      .dsh-sc-modal [role=status]:empty { display: none; }
+      .dsh-sc-modal dl { display: grid; grid-template-columns: auto minmax(0,1fr); gap: 8px 16px; margin: 0; }
+      .dsh-sc-modal dt, .dsh-sc-hint { color: var(--dsw-alias-label-secondary, GrayText); }
+      .dsh-sc-modal dd { margin: 0; font-weight: 500; }
+      .dsh-sc-meta { display: flex; flex-wrap: wrap; gap: 4px 14px; align-items: baseline;
+        font-family: var(--dsw-font-family, sans-serif); line-height: 20px; }
+      .dsh-sc-meta summary { cursor: pointer; width: fit-content; }
+      .dsh-sc-meta details[open] { flex-basis: 100%; }
+      .dsh-sc-meta strong { color: var(--dsw-alias-label-primary); font-weight: 600; }
       .dsh-sc-inbox { flex: 0 1 auto; min-height: 0; min-width: 0; max-block-size: min(30dvh, 17rem); overflow-y: auto; overflow-wrap: anywhere; }
       .dsh-sc-transfer, .dsh-sc-receipts { min-width: 0; padding: 4px 8px; font: inherit; font-size: 12px; }
       .dsh-sc-receipts summary { cursor: pointer; }
@@ -275,33 +289,56 @@ window.__ModuleLoader__.load({
       .dsh-sc-transfer-actions { display: flex; flex-wrap: wrap; gap: 6px; }
       .dsh-sidechat-composer, .dsh-sc-status-wrap {
         --dsh-sc-composer-margin: 12px;
-        --dsh-sc-composer-padding: 10px;
-        --dsh-sc-composer-border: 1px;
+        --dsh-sc-composer-padding: 8px;
       }
-      .dsh-sc-status-wrap { container-type: inline-size; min-width: 0; flex: none; color: var(--dsw-alias-label-secondary); font: inherit; font-size: 12px; padding-block: 2px; }
-      .dsh-sc-status-wide, .dsh-sc-status-toggle, .dsh-sc-status-details {
-        margin-inline: calc(var(--dsh-sc-composer-margin) + var(--dsh-sc-composer-padding) + var(--dsh-sc-composer-border));
+      .dsh-sc-status-wrap { color: var(--dsw-alias-label-tertiary); text-align: center; padding: 4px 0; font-size: 12px; line-height: 22px; }
+      .dsh-sc-menu-label { display: flex; align-items: center; gap: 6px; width: 100%; min-width: 0; }
+      .dsh-sc-menu-label small { color: var(--dsw-alias-label-tertiary); font-size: 12px; }
+      .dsh-sc-menu-label small:last-child { margin-left: auto; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+      .dsh-sc-tools-menu { container-type: inline-size; }
+      @container (max-width: 325px) { .dsh-sc-menu-label small:first-child { display: none; } }
+      .dsh-sc-access { display: flex; align-items: center; gap: 6px; border-radius: 999px; height: 28px; padding: 0 8px;
+        border: 0; background: transparent; font: inherit; font-size: 13px; color: var(--dsw-alias-label-secondary); cursor: pointer; }
+      .dsh-sc-access:hover, .dsh-sc-access[aria-expanded=true] { background: var(--dsw-alias-interactive-bg-hover); }
+      .dsh-sc-access:focus-visible { outline: 2px solid var(--dsw-focus-ring-color, Highlight); }
+      .dsh-sidechat-history-view {
+        &[data-sc-writable=false] [data-conversation-region=composer] { display: none; }
+        & [data-composer-card] > :not(:has([data-slot="conversation.input.left"])) { display: none; }
+        & [data-composer-card]:has(.dsh-sidechat-composer-input:focus-visible) {
+          outline: var(--dsw-focus-ring-width, 2px) solid var(--dsw-focus-ring-color, Highlight);
+          outline-offset: 2px;
+        }
+        & [data-composer-card] > :has([data-slot="conversation.input.left"]) {
+          display: flex; flex-wrap: wrap; align-items: center; gap: 12px 8px; container: sc-controls / inline-size;
+          & > :has([data-slot="conversation.input.left"]), & .dsh-sidechat-composer, & .dsh-sidechat-composer-footer { display: contents; }
+          & > :has([data-slot="conversation.input.left"]) > :not([data-slot="conversation.input.left"]),
+          & > :has([data-slot="conversation.input.model"]) > :not(:has([data-slot="conversation.input.model"])),
+          & [data-slot="conversation.input.right"] { display: none; }
+          & .dsh-sidechat-composer > :not(.dsh-sidechat-composer-footer) { flex: 1 0 100%; min-width: 0; }
+          & .dsh-sidechat-composer-submit { order: 3; }
+          & .dsh-sidechat-composer-status { order: 1; }
+          & .dsh-sidechat-composer-footer { container-type: normal; }
+          & > :has([data-slot="conversation.input.model"]) { order: 2; }
+          & .dsh-sidechat-editor { flex-basis: 100%; transform: translateY(-4px); }
+          & .dsh-sidechat-composer-status:not(:empty) { flex-basis: 100%; order: -1; max-block-size: 4.5em; overflow-y: auto; }
+          @container sc-controls (max-width: 400px) {
+            & > :has([data-slot="conversation.input.model"]) { --dsh-composer-model-text-display: none; --dsh-composer-model-icon-display: block; }
+          }
+          @container sc-controls (max-width: 520px) { & .dsh-sc-access span { display: none; } }
+        }
       }
-      .dsh-sc-status-wide { display: flex; align-items: center; gap: 10px; min-width: 0; }
-      .dsh-sc-status-wide > :first-child { margin-inline-end: auto; }
-      .dsh-sc-status-wide span { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
-      .dsh-sc-status-toggle { display: none; background: transparent; border: 0; color: inherit; font: inherit; padding: 3px 5px; cursor: pointer; }
-      .dsh-sc-status-details { display: none; overflow-wrap: anywhere; }
-      .dsh-sc-status-wrap :focus-visible { outline: 2px solid var(--dsw-focus-ring-color, Highlight); outline-offset: -2px; border-radius: 4px; }
-      @container (max-width: 396px) {
-        .dsh-sc-status-wide { display: none; }
-        .dsh-sc-status-toggle, .dsh-sc-status-details { display: block; }
-      }
+
       .dsh-sidechat-composer {
         box-sizing: border-box;
         display: flex;
         flex: none;
         flex-direction: column;
         min-width: 0;
-        margin: 10px var(--dsh-sc-composer-margin) 12px;
+        margin: 10px var(--dsh-sc-composer-margin) 0;
         padding: 8px var(--dsh-sc-composer-padding);
         gap: 8px;
-        border: var(--dsh-sc-composer-border) solid var(--dsw-alias-border-l2, GrayText);
+        border: 0;
+        --dsw-elevation-stroke-color: var(--dsw-alias-border-l2);
         border-radius: var(--dsw-radius-panel, 12px);
         background: var(--dsw-specific-input-major, Canvas);
         box-shadow: var(--dsw-elevation-soft);
@@ -311,6 +348,55 @@ window.__ModuleLoader__.load({
       .dsh-sidechat-composer:focus-within {
         outline: var(--dsw-focus-ring-width, 2px) solid var(--dsw-focus-ring-color, Highlight);
         outline-offset: 2px;
+      }
+      .dsh-sc-quotes {
+        display: flex; flex-wrap: wrap; align-items: flex-start; gap: 5px;
+        min-width: 0; max-height: min(10rem, 22dvh); overflow-y: auto;
+        padding: 2px 4px; box-sizing: border-box;
+      }
+      [data-composer-input=true] [data-composer-quote] [data-quote-preview][data-removable] {
+        display: inline-flex; vertical-align: middle; margin-inline: 2px; max-width: min(96%, 300px);
+        &::before {
+          content: ""; flex: none; width: 14px; height: 14px; background: currentColor;
+          mask: url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 16 16'%3E%3Cpath d='M2 11V8c0-2.7 1.4-4.5 4.3-5l.4 1.5C5 5 4.2 6 4.2 7.4H7V12H2ZM9 11V8c0-2.7 1.4-4.5 4.3-5l.4 1.5C12 5 11.2 6 11.2 7.4H14V12H9Z'/%3E%3C/svg%3E") center/contain no-repeat;
+        }
+        & [data-quote-preview-text] { min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+        & > button { order: 1; width: 24px; height: 24px; margin: 0; }
+        & > button svg:first-child { display: none; }
+        & > button svg:last-child { opacity: 1; }
+        & > button:hover { background: var(--dsw-alias-interactive-bg-hover); }
+        & > button:focus-visible { outline: 2px solid var(--dsw-focus-ring-color, Highlight); }
+      }
+      [data-composer-input=true] [data-composer-quote] [data-quote-preview][data-removable],
+      .dsh-sc-quote {
+        align-items: center; gap: 4px; min-width: 0;
+        padding: 2px 3px 2px 8px; box-sizing: border-box; border-radius: 9px;
+        color: var(--dsw-alias-label-secondary, CanvasText);
+        background: var(--dsw-alias-interactive-bg-hover-solid, var(--dsw-specific-selector));
+        font: 400 13px/20px var(--dsw-font-family, sans-serif);
+      }
+      .dsh-sc-quote { display: flex; max-width: 100%; }
+      .dsh-sc-quote > svg { flex: none; }
+      .dsh-sc-quote button {
+        display: flex; align-items: center; gap: 4px; min-width: 0; padding: 0;
+        font: inherit; color: inherit; border: 0; background: transparent; border-radius: 6px;
+        cursor: pointer;
+      }
+      .dsh-sc-quote button:focus-visible { outline: 2px solid var(--dsw-focus-ring-color, Highlight); }
+      .dsh-sc-quote button:hover:enabled { color: var(--dsw-alias-label-primary, CanvasText); }
+      .dsh-sc-quote button:disabled { opacity: .5; cursor: default; }
+      .dsh-sc-quote-preview, .dsh-sc-quote-preview span {
+        white-space: nowrap; overflow: hidden; text-overflow: ellipsis; min-width: 0;
+      }
+      .dsh-sc-quote-preview svg { flex: none; }
+      .dsh-sc-quote-preview[aria-expanded=true] svg { transform: rotate(180deg); }
+      .dsh-sc-quote .dsh-sc-unquote { flex: none; width: 24px; height: 24px; justify-content: center; border-radius: 50%; }
+      .dsh-sc-quote .dsh-sc-unquote:hover:enabled { background: var(--dsw-alias-interactive-bg-hover); }
+      .dsh-sc-quote:has(.dsh-sc-quote-full) { flex-wrap: wrap; flex-basis: 100%; }
+      .dsh-sc-quote:has(.dsh-sc-quote-full) .dsh-sc-quote-preview { flex: 1; justify-content: space-between; }
+      .dsh-sc-quote-full {
+        flex: 1 0 100%; box-sizing: border-box; min-width: 0; padding: 0 6px 4px 0;
+        white-space: pre-wrap; overflow-wrap: anywhere; max-height: min(6rem, 12dvh); overflow-y: auto;
       }
       .dsh-sidechat-editor {
         position: relative;
@@ -323,7 +409,7 @@ window.__ModuleLoader__.load({
       .dsh-sidechat-composer-input:focus:placeholder-shown + .dsh-sidechat-focused-placeholder {
         display: block;
         position: absolute;
-        inset: 3px 4px auto 3px;
+        inset: 4px 4px auto 6px;
         color: var(--dsw-alias-label-caption);
         white-space: nowrap;
         overflow: hidden;
@@ -336,10 +422,10 @@ window.__ModuleLoader__.load({
         width: 100%;
         min-width: 0;
         field-sizing: content;
-        min-block-size: 2.65em;
+        min-block-size: calc(36px + var(--dsh-content-font-delta, 0px));
         max-block-size: min(12em, 30dvh);
         margin: 0;
-        padding: 3px 4px 4px 3px;
+        padding: 4px 4px 4px 6px;
         border: 0;
         border-radius: inherit;
         outline: 0;
@@ -380,6 +466,7 @@ window.__ModuleLoader__.load({
         .dsh-sidechat-tab-activity { animation: none; opacity: .85; }
       }
       .dsh-sidechat-composer-footer {
+        container-type: inline-size;
         display: flex;
         align-items: center;
         gap: 8px;
@@ -397,8 +484,9 @@ window.__ModuleLoader__.load({
         display: grid;
         place-items: center;
         flex: none;
-        width: 28px;
-        height: 28px;
+        width: 32px;
+        height: 32px;
+        corner-shape: round;
         padding: 0;
         border: 0;
         border-radius: 50%;
@@ -415,8 +503,7 @@ window.__ModuleLoader__.load({
       }
       .dsh-sidechat-composer-submit {
         flex: none;
-        min-height: 28px;
-        padding: 2px 10px;
+        display: grid; place-items: center; width: 32px; height: 32px; padding: 0; corner-shape: round;
         border: 0;
         border-radius: 999px;
         color: var(--dsw-alias-label-on-color, white);
@@ -734,9 +821,9 @@ window.__ModuleLoader__.load({
       const sidechatId = uuid()
       const title = nextDraftTitle(sourceSessionId, options?.replaceTab)
       const draft = {
-        kind: 'draft', sidechatId, sourceSessionId, quote: quote ?? '',
+        kind: 'draft', sidechatId, sourceSessionId, quote: quote ?? '', quoteParts: carried?.quoteParts,
         title, question: carried?.question ?? '',
-        fileReferences: carried?.fileReferences ?? [],
+        fileReferences: carried?.fileReferences ?? [], attachments: carried?.attachments ?? [],
       }
       drafts.set(sidechatId, draft)
       persistDrafts()
@@ -745,7 +832,9 @@ window.__ModuleLoader__.load({
       return sidechatId
     }
 
-    function rememberChild({ childId, parentSessionId, sidechatId, title }) {
+    function rememberChild({ childId, parentSessionId, sidechatId, title, activationMessageId, messageId }) {
+      const id = activationMessageId ?? messageId
+      if (typeof id === 'string' && id) firstReceipts.set(id, parentSessionId)
       childParents.set(childId, { sidechatId, parentSessionId })
       if (typeof title === 'string' && title.trim() !== '') {
         childTitles.set(childId, displayTitle(title, '侧边聊天'))
@@ -767,10 +856,30 @@ window.__ModuleLoader__.load({
       persistPending()
     }
 
-    const joinedDraft = '已加入主会话草稿（未发送）'
-    const existingDraft = '主会话草稿中已有这段引用（未发送）'
+    const joinedDraft = '已加入主会话草稿'
+    const existingDraft = '主会话草稿已有该引用'
     const stagedDraft = '已暂存，尚未写入。请在本窗口退出前取回。'
-    function draftNotice(actorId, message) {
+    const transientNotices = new Map()
+    function draftNotice(actorId, message, sourceId, quotes) {
+      transientNotices.get(actorId)?.dispose()
+      if (message === joinedDraft || message === existingDraft) {
+        // A newer result replaces the previous success for this source, never a recovery action.
+        for (const [other, entry] of transientNotices) {
+          if (entry.sourceId === sourceId) draftNotice(other, null)
+        }
+        const clear = () => draftNotice(actorId, null)
+        const timer = setTimeout(clear, 2600)
+        let unsubscribe
+        transientNotices.set(actorId, { sourceId, dispose() {
+          transientNotices.delete(actorId)
+          clearTimeout(timer)
+          unsubscribe?.()
+        } })
+        const input = getDraftInput(sourceId)
+        unsubscribe = input?.state?.subscribe(() => {
+          if (!quotes.every(text => input.draftSnapshot?.quotes?.some(q => q.text === text))) clear()
+        })
+      }
       if (message) draftNotices.set(actorId, message)
       else draftNotices.delete(actorId)
       for (const listener of pendingListeners) listener()
@@ -797,7 +906,7 @@ window.__ModuleLoader__.load({
       if (count === pending.length) pendingDrafts.delete(sessionId)
       else if (count > 0) pendingDrafts.set(sessionId, pending.slice(count))
       persistPending()
-      draftNotice(actorId, count < pending.length ? stagedDraft : inserted ? joinedDraft : existingDraft)
+      draftNotice(actorId, count < pending.length ? stagedDraft : inserted ? joinedDraft : existingDraft, sessionId, pending)
     }
 
     function insertDraft(sessionId, text, actorId = sessionId) {
@@ -851,22 +960,6 @@ window.__ModuleLoader__.load({
       notifyDeliveryListeners()
     }
 
-    function previewDelivery(child, childId, selectedText, trigger) {
-      const text = selectedText.trim()
-      if (text === '' || !sidechatWritable(child.sidechatId)) return
-      const current = matchingDelivery(child.sidechatId, text)
-      if (current !== undefined) {
-        openDeliveryDialog(current, trigger)
-        return
-      }
-      const target = currentCtx.sessions.list.getSnapshot().byId[child.parentSessionId]
-      openDeliveryDialog({
-        sidechatId: child.sidechatId, childId, targetSessionId: child.parentSessionId,
-        targetTitle: target?.displayTitle || target?.title || '来源主会话',
-        messageId: uuid(), text, status: 'preview',
-      }, trigger)
-    }
-
     function openDeliveryDialog(initial, trigger) {
       deliveryDialog?.close()
       const dialog = document.createElement('dialog')
@@ -876,7 +969,7 @@ window.__ModuleLoader__.load({
       let closed = false
       let feedback = ''
       const hints = {
-        'not-sent': '回传尚未发出。内容已保留，可以重试。',
+        'not-sent': '未发出。请回到来源主会话自行发送。',
         'queued': '等待主会话接收。',
         'unknown': '内容已保留。请核对原消息的状态。',
       }
@@ -892,8 +985,8 @@ window.__ModuleLoader__.load({
         node.addEventListener('click', onClick)
         return node
       }
-      dialog.className = 'dsh-sc-delivery-dialog'
-      const title = element('h2', '发送到主会话', styles.dialogTitle)
+      dialog.className = 'dsh-sc-modal dsh-sc-delivery-dialog'
+      const title = element('h2', '历史回传状态', styles.dialogTitle)
       title.id = 'dsh-sidechat-delivery-title'
       const target = element('strong', initial.targetTitle ?? '来源主会话', { overflowWrap: 'anywhere' })
       target.title = initial.targetSessionId
@@ -909,47 +1002,35 @@ window.__ModuleLoader__.load({
       const actions = element('div', undefined, styles.dialogActions)
       const closeButton = button('取消', () => dialog.close())
       closeButton.autofocus = true
-      const action = button('', () => void update(['preview', 'not-sent'].includes(attempt.status)))
+      const action = button('核对状态', () => void update())
       actions.append(closeButton, action)
       dialog.append(title, content, actions)
       const render = () => {
         if (closed) return
         const busy = sendingDeliveries.has(attempt.sidechatId)
-        closeButton.textContent = attempt.status === 'preview' ? '取消' : '关闭'
-        const canSend = ['preview', 'not-sent'].includes(attempt.status) && !!attempt.text && sidechatWritable(attempt.sidechatId)
+        closeButton.textContent = '关闭'
         const canCheck = ['queued', 'unknown'].includes(attempt.status)
-        if (document.activeElement === action && (busy || !(canSend || canCheck))) closeButton.focus()
-        action.hidden = !(canSend || canCheck)
+        if (document.activeElement === action && (busy || !canCheck)) closeButton.focus()
+        action.hidden = !canCheck
         action.disabled = busy
-        action.textContent = canSend ? (attempt.status === 'preview' ? '确认发送' : '重试发送') : '核对状态'
-        Object.assign(action.style, canSend ? styles.send : styles.toolbarButton)
         const message = busy ? '正在处理…' : deliveryLabels[attempt.status]
         state.hidden = !message
         state.textContent = message ?? ''
         body.hidden = label.hidden = !attempt.text
         const fullText = attempt.text ? '【侧边聊天回传】\n' + attempt.text : ''
         if (body.textContent !== fullText) body.textContent = fullText
-        const retryNote = attempt.status === 'not-sent' ? deliveryRetryNotes.get(attempt.message) : undefined
-        const detail = busy ? '' : (feedback || retryNote || (attempt.status === 'preview' && !canSend
-          ? '侧边聊天当前只读，无法发送。' : hints[attempt.status]))
+        const detail = busy ? '' : (feedback || hints[attempt.status])
         note.hidden = !detail
         note.textContent = detail ?? ''
       }
-      const update = async send => {
-        if (sendingDeliveries.has(attempt.sidechatId)) return
-        if (send && (!['preview', 'not-sent'].includes(attempt.status) || !sidechatWritable(attempt.sidechatId))) return
+      const update = async () => {
+        if (sendingDeliveries.has(attempt.sidechatId) || !['queued', 'unknown'].includes(attempt.status)) return
         sendingDeliveries.add(attempt.sidechatId)
         feedback = ''
-        if (send) {
-          attempt = { ...attempt, status: 'unknown', message: undefined }
-          saveDeliveryAttempt(attempt)
-        }
         render()
         try {
-          const { messageId, sidechatId, childId, targetSessionId, text } = attempt
-          const result = await rpc(send ? 'deliver' : 'deliveryStatus', send
-            ? { messageId, sidechatId, childId, targetSessionId, text }
-            : { messageId, sidechatId })
+          const { messageId, sidechatId, targetSessionId } = attempt
+          const result = await rpc('deliveryStatus', { messageId, sidechatId })
           if (result?.targetSessionId === targetSessionId && typeof result.messageId === 'string'
             && Object.hasOwn(deliveryLabels, result.status)) {
             attempt = {
@@ -1045,21 +1126,64 @@ window.__ModuleLoader__.load({
     function menuButton(label, onClick, disabled = false) {
       return h('button', {
         type: 'button', role: 'menuitem', disabled,
-        style: disabled ? { ...styles.menuButton, opacity: 0.5, cursor: 'default' } : styles.menuButton,
         onPointerDown: event => event.preventDefault(),
         onClick,
       }, label)
     }
 
     function QuoteCard({ text, onRemove }) {
-      return h('div', { style: styles.quote, role: 'group', 'aria-label': '引用' },
-        h('span', { style: { color: 'var(--dsw-alias-label-secondary, CanvasText)' } }, '引用'),
+      const [expanded, setExpanded] = useState(false)
+      const [clipped, setClipped] = useState(false)
+      const preview = React.useRef(null)
+      const multiline = /[\r\n]/.test(text)
+      React.useLayoutEffect(() => {
+        // Measuring the shorter collapse label would replace the focused button on Escape.
+        if (expanded) return
+        const node = preview.current
+        const measure = () => {
+          const label = node.firstElementChild ?? node
+          setClipped(label.scrollWidth > label.clientWidth)
+        }
+        const observer = new ResizeObserver(measure)
+        observer.observe(node)
+        measure()
+        return () => observer.disconnect()
+      }, [text, clipped, expanded])
+      const expandable = multiline || clipped || expanded
+      const summary = text.replace(/\s+/g, ' ').trim()
+      return h('div', { className: 'dsh-sc-quote', role: 'group', 'aria-label': '引用',
+        onKeyDown: event => {
+          if (expanded && event.key === 'Escape') {
+            event.stopPropagation()
+            preview.current.focus()
+            setExpanded(false)
+          }
+        } },
+        h('svg', { width: 14, height: 14, viewBox: '0 0 16 16', fill: 'currentColor', 'aria-hidden': true },
+          h('path', { d: 'M2 11V8c0-2.7 1.4-4.5 4.3-5l.4 1.5C5 5 4.2 6 4.2 7.4H7V12H2ZM9 11V8c0-2.7 1.4-4.5 4.3-5l.4 1.5C12 5 11.2 6 11.2 7.4H14V12H9Z' })),
+        expandable ? h('button', {
+          ref: preview, type: 'button', className: 'dsh-sc-quote-preview',
+          'aria-label': expanded ? '收起引用' : '展开引用', 'aria-expanded': expanded,
+          onClick: () => setExpanded(value => !value),
+        }, h('span', null, expanded ? '收起引用' : summary),
+        h('svg', { width: 12, height: 12, viewBox: '0 0 12 12', 'aria-hidden': true },
+          h('path', { d: 'M2 4l4 4 4-4', stroke: 'currentColor', fill: 'none' })))
+          : h('span', { ref: preview, className: 'dsh-sc-quote-preview' }, summary),
         h('button', {
-          type: 'button', style: styles.toolbarButton, disabled: onRemove === undefined,
-          'aria-label': '移除引用', onClick: onRemove,
-        }, '移除'),
-        h('div', { style: styles.quoteBody }, text),
+          type: 'button', className: 'dsh-sc-unquote', disabled: onRemove === undefined,
+          'aria-label': '移除引用', title: '移除引用', onClick: onRemove,
+        }, h('svg', { width: 14, height: 14, viewBox: '0 0 14 14', 'aria-hidden': true },
+          h('path', { d: 'M4 4l6 6m0-6-6 6', stroke: 'currentColor', strokeWidth: 1.4, strokeLinecap: 'round' }))),
+        expanded && h('div', { className: 'dsh-sc-quote-full', tabIndex: 0 }, text),
       )
+    }
+
+    const quoteTargets = new Set()
+    function visibleQuoteTarget(parentId) {
+      const matches = [...quoteTargets].filter(t => t.parentId === parentId &&
+        t.node?.isConnected && t.node.checkVisibility({ visibilityProperty: true }) &&
+        !t.node.closest('[inert],[aria-hidden="true"]'))
+      return matches.length === 1 ? matches[0] : undefined
     }
 
     function SelectionMenu(props) {
@@ -1072,8 +1196,8 @@ window.__ModuleLoader__.load({
       }
       if (child !== undefined) {
         if (!sidechatWritable(child.sidechatId)) return null
-        return h('div', { style: styles.menu, role: 'menu', 'aria-label': '侧边聊天操作' },
-          menuButton('加入当前侧边聊天输入框', () => {
+        return h('div', { className: 'dsh-sc-selection', role: 'menu', 'aria-label': '侧边聊天操作' },
+          menuButton('添加到对话', () => {
             const input = followupInputs.get(props.sessionId)
             if (!sidechatWritable(child.sidechatId) || !input?.canQuote()) return
             props.clearSelection(); props.dismiss()
@@ -1084,26 +1208,25 @@ window.__ModuleLoader__.load({
             if (!sidechatWritable(child.sidechatId)) return
             insertDraft(child.parentSessionId, text, props.sessionId)
           }),
-          menuButton('发送到主会话…', event => {
-            const trigger = event.currentTarget
-            props.clearSelection(); props.dismiss()
-            previewDelivery(child, props.sessionId, text, trigger)
-          }),
         )
       }
-      return h('div', { style: styles.menu, role: 'menu', 'aria-label': '侧边聊天操作' },
-        menuButton('加入主会话输入框', quote),
-        menuButton('引用并新建侧边聊天', () => {
+      const destination = visibleQuoteTarget(props.sessionId)
+      return h('div', { className: 'dsh-sc-selection', role: 'menu', 'aria-label': '侧边聊天操作' },
+        menuButton('添加到对话', quote),
+        menuButton('在侧边聊天中提问', () => {
+          if (destination !== visibleQuoteTarget(props.sessionId) || (destination && !destination.canQuote())) return
           props.clearSelection(); props.dismiss()
-          openDraft(props.sessionId, text)
-        }),
+          if (destination) destination.addQuote(text)
+          else openDraft(props.sessionId, text)
+        }, !!destination && !destination.canQuote()),
       )
     }
 
     function OpenButton(props) {
+      const embedded = React.useContext(EmbeddedInput)
       const session = props.useSession(value => value)
       const [error, setError] = useState('')
-      if (!hasSource(props.sessionId, session)) return null
+      if (embedded || !hasSource(props.sessionId, session)) return null
       const openFromCurrent = async () => {
         setError('')
         try {
@@ -1133,50 +1256,146 @@ window.__ModuleLoader__.load({
       return question + '\n\n' + mentions.join(' ')
     }
 
-    function draftHasContent(draft) {
-      return Boolean(draft.question?.trim() || draft.quote || referencePaths(draft.fileReferences).length)
+    // Only metadata survives serialization. File objects stay in this window until submission/removal.
+    const followupFiles = new Map()
+    const imageTypes = { png: 'image/png', jpg: 'image/jpeg', jpeg: 'image/jpeg', webp: 'image/webp', gif: 'image/gif' }
+    async function encodeUploads(items = []) {
+      const result = []
+      for (const { name, mediaType, file } of items) {
+        if (!file) throw new Error('Missing attachment')
+        const data = await new Promise((resolve, reject) => {
+          const reader = new FileReader()
+          reader.onerror = reader.onabort = reject
+          reader.onload = () => resolve(reader.result.slice(reader.result.indexOf(',') + 1))
+          reader.readAsDataURL(file)
+        })
+        result.push({ name, mediaType, data })
+      }
+      return result
     }
 
-    function ComposerTools({ disabled, onAdd, onNotice }) {
+    function ImagePreview({ file }) {
+      const [url, setUrl] = useState()
+      React.useEffect(() => {
+        const src = URL.createObjectURL(file)
+        setUrl(src)
+        return () => URL.revokeObjectURL(src)
+      }, [file])
+      return h('img', { src: url, alt: '', width: 28, height: 28, style: { objectFit: 'cover', borderRadius: 4 } })
+    }
+
+    function draftHasContent(draft) {
+      return Boolean(draft.question?.trim() || draft.quote || draft.attachments?.length || referencePaths(draft.fileReferences).length)
+    }
+
+    function ComposerTools({ disabled, onAdd, onAttach, onNotice, target }) {
+      const upload = React.useRef(null)
       const [open, setOpen] = useState(false)
       const picker = React.useRef(null)
+      const pathsOnly = React.useRef(false)
+      const pick = only => {
+        pathsOnly.current = only
+        setOpen(false)
+        picker.current?.click()
+      }
       const trigger = React.useRef(null)
       const label = '添加文件或调用指令'
       const pathFor = window.__DSH_HOST_PATHS__?.pathFor
+      const pending = React.useRef(false)
+      const card = React.useRef(null)
+      const writable = () => target && trigger.current?.getClientRects().length &&
+        sidechatWritable(target.sidechatId) && childParents.get(target.childId)?.sidechatId === target.sidechatId
+      const command = async action => {
+        setOpen(false)
+        if (!writable() || pending.current) return
+        const sessionId = target.childId
+        const sessions = currentCtx.sessions
+        if (sessions.binding(sessionId)?.session.getSnapshot().openState !== 'open') {
+          onNotice('侧边聊天尚未连接，请重新打开后再试。')
+          return
+        }
+        onNotice('')
+        pending.current = true
+        try {
+          if (action === 'model') {
+            requestAnimationFrame(() => {
+              if (!writable()) return
+              const button = trigger.current.closest('[data-composer-card]')?.querySelector('[data-slot="conversation.input.model"] button:enabled')
+              if (button) { button.focus(); button.click() }
+              else onNotice('当前侧边聊天无法选择模型。')
+            })
+          } else if (action === 'export') {
+            const menu = currentCtx.contextMenus.resolve({ kind: 'sessionHeader', value: { sessionId } })
+            try {
+              await menu.ready
+              if (!writable()) return
+              const item = menu.source.getSnapshot().find(item => item.id === 'session-log-download.export/download')
+              if (!item || item.disabled) onNotice('当前侧边聊天暂时无法下载日志。')
+              else menu.select(item.id)
+            } finally { menu.dispose() }
+          }
+        } catch { onNotice('无法确认操作结果，请检查当前侧边聊天。') }
+        finally { pending.current = false }
+      }
+      const item = (label, code, detail) => h('span', { className: 'dsh-sc-menu-label' },
+        label, h('small', null, code), h('small', null, detail))
+
       return h(React.Fragment, null,
         h(Menu, {
           open: open && !disabled, onClose: () => setOpen(false),
+          anchorRef: card, minWidthFromAnchor: true, listClassName: 'dsh-sc-tools-menu',
           portal: true, side: 'top', autoFocus: true,
           returnFocus: () => trigger.current,
           anchor: h(Tooltip, { label, side: 'top', delayMs: 400, portal: true, disabled: open },
             h('button', {
               type: 'button', ref: trigger, className: 'dsh-sidechat-composer-tools',
               'aria-label': label, 'aria-haspopup': 'menu', 'aria-expanded': open && !disabled, disabled,
-              onClick: () => setOpen(value => !value),
+              onClick: event => {
+                card.current = event.currentTarget.closest('[data-composer-card]') ?? event.currentTarget.closest('form')
+                setOpen(value => !value)
+              },
             }, h(IconPlusOutlineMedium, { size: 14 }))),
         },
-        h(MenuItemButton, {
-          disabled: typeof pathFor !== 'function',
-          onSelect: () => {
-            setOpen(false)
-            picker.current?.click()
+        h('div', { className: 'dsh-sidechat-tools-notes' }, '添加'),
+        h(MenuItemButton, { icon: h(IconPaperclipOutlineRegular, { size: 14 }),
+          onSelect: () => pick(false) }, item('文件', 'file', '图片或本地文件引用')),
+        h(MenuItemButton, { icon: h(IconPaperclipOutlineRegular, { size: 14 }),
+          onSelect: () => { setOpen(false); upload.current?.click() } }, item('上传附件', '', '添加图片或文档原件')),
+        h(MenuItemButton, { disabled: typeof pathFor !== 'function',
+          onSelect: () => pick(true) }, '引用文件路径'),
+        h('div', { className: 'dsh-sidechat-tools-notes' }, '指令'),
+        h(MenuItemButton, { disabled: true, icon: h(IconCompactOutlineRegular, { size: 14 }),
+          disabledReason: '当前宿主不支持手动压缩子会话。' }, item('压缩', 'compact', '子会话暂不支持')),
+        h(MenuItemButton, { disabled: !target, icon: h(IconDataOutlineRegular, { size: 14 }),
+          onSelect: () => command('model') }, item('模型', 'model', '选择模型和推理等级')),
+        h(MenuItemButton, { disabled: !target, icon: h(IconDownloadOutlineRegular, { size: 14 }),
+          onSelect: () => command('export') }, item('下载日志', 'export', '导出当前侧边聊天 ZIP')),
+        !target && h('div', { role: 'note', className: 'dsh-sidechat-tools-notes' }, '发送首问后可选择模型和下载日志。')),
+        h('input', {
+          ref: upload, type: 'file', hidden: true, multiple: true, disabled, 'data-sidechat-upload': '',
+          onChange: event => {
+            onAttach(Array.from(event.currentTarget.files ?? []))
+            event.currentTarget.value = ''
           },
-        }, '引用文件路径'),
-        h(MenuItemButton, { disabled: true }, '上传附件'),
-        h(MenuItemButton, { disabled: true }, '调用指令'),
-        h('div', { role: 'note', className: 'dsh-sidechat-tools-notes' },
-          '可引用文件路径。当前侧边聊天暂不支持上传附件或调用指令。')),
+        }),
         h('input', {
           ref: picker, type: 'file', hidden: true, multiple: true, disabled, 'data-sidechat-file-picker': '',
           onChange: event => {
             const files = Array.from(event.currentTarget.files ?? [])
             event.currentTarget.value = ''
             if (disabled || files.length === 0) return
-            const paths = referencePaths(files.map(file => {
-              try { return window.__DSH_HOST_PATHS__?.pathFor(file) } catch { return undefined }
-            }))
-            if (paths.length > 0) onAdd(paths)
-            onNotice(paths.length === files.length ? '' : '部分所选文件的路径不可用。输入的内容已保留。')
+            // Match Desktop addFiles: local documents are mentions, images and pathless files are attachments.
+            const paths = [], uploads = []
+            for (const file of files) {
+              let path
+              try { path = pathFor?.(file) } catch { return onNotice('无法获取文件路径，请重新选择。') }
+              if (!pathsOnly.current && (!path || file.type.startsWith('image/'))) uploads.push(file)
+              else if (referencePaths([path]).length) paths.push(path)
+              else return onNotice('无法引用所选文件的路径，输入的内容已保留。')
+            }
+            onNotice('')
+            if (uploads.length && !onAttach(uploads)) return
+            if (paths.length) onAdd(paths)
           },
         }),
       )
@@ -1227,7 +1446,7 @@ window.__ModuleLoader__.load({
           if (!input?.canQuote()) { setNotice('请先打开目标侧边聊天的可编辑输入框。'); return }
           input.addQuote(body)
         }
-        setNotice('已加入目标草稿，尚未发送')
+        setNotice('已加入目标草稿')
       }
       const btn = (label, fn, disabled = false) => h(Button, { type: 'button', size: 'sm', disabled: busy || disabled, onClick: fn }, label)
       return h('section', { className: 'dsh-sc-transfer', 'aria-label': 'Agent 转交建议', 'data-sidechat-handoff': row.id },
@@ -1302,56 +1521,79 @@ window.__ModuleLoader__.load({
     }
 
 
-    function SessionStatusBar({ selection, pressure, permissions, facts, draft = false }) {
-      const [expanded, setExpanded] = useState(false)
-      const missing = '暂无数据'
-      const route = model => model?.model ? [model.provider, model.model].filter(Boolean).join(' / ') : missing
-      const configured = selection?.next ?? facts?.selection
-      const used = pressure?.projectedTokens ?? pressure?.pressureTokens
-      const total = pressure?.contextWindow
-      const measured = Number.isSafeInteger(used) && used >= 0 && Number.isSafeInteger(total) && total > 0
-      const remaining = measured ? Math.max(0, total - used) : null
-      const permission = [
-        '预设 ' + (permissions?.currentValue ?? missing), '沙箱 ' + (facts?.sandbox ?? missing),
-        '交互审批 ' + ({ never: '不请求审批', ask: '按需询问' }[facts?.approval] ?? missing),
-      ].join(' · ')
-      const config = '当前配置 ' + route(configured) + ' · 推理 ' + (configured?.reasoningEffort ?? '未报告')
-      const actual = '上次请求 ' + route(selection?.lastUsed) + ' · 推理 ' + (selection?.lastUsed?.reasoningEffort ?? '未报告')
-      const context = measured ? '已用 ' + used.toLocaleString() + ' · 剩余 ' + remaining.toLocaleString() + ' · 总容量 ' + total.toLocaleString() + ' tokens' : '上下文暂无数据'
-      const items = draft ? [['权限', '发送时确定'], ['模型 / 推理', '发送时确定'], ['上下文', missing]] : [
-        ['权限', permission], [configured?.model ?? '模型暂无数据', config + '。' + actual],
-        ['推理 ' + (configured?.reasoningEffort ?? '未报告'), config + '。' + actual],
-        [measured ? '剩余 ' + Math.round(remaining / total * 100) + '%' : '上下文暂无数据', context],
-      ]
-      return h('div', { className: 'dsh-sc-status-wrap', role: 'group', 'aria-label': '侧边聊天状态' },
-        h('div', { className: 'dsh-sc-status-wide' }, items.map(([label, detail], i) =>
-          h(Tooltip, { key: i, label: detail, side: 'top', portal: true },
-            h('span', { tabIndex: 0, 'aria-label': label + '，' + detail }, draft ? label + ' · ' + detail : label)))),
-        h('button', { type: 'button', className: 'dsh-sc-status-toggle', 'aria-expanded': expanded,
-          onClick: () => setExpanded(!expanded), onKeyDown: e => { if (e.key === 'Escape') setExpanded(false) } }, '侧边聊天状态'),
-        expanded && h('div', { className: 'dsh-sc-status-details' }, (draft ? ['发送时确定模型及权限，上下文暂无数据'] :
-          [permission, config, actual, context]).map(text => h('div', { key: text }, text))),
-      )
-    }
+    // Keep the host's input block. The embedded composer provides the child-scoped
+    // model selector and statistics. Only the protected form submits a followup.
+    const EmbeddedInput = React.createContext(null)
 
-    function ChildStatus({ value, useProjection, visible, running }) {
-      const selection = useProjection('modelSelection')
-      const pressure = useProjection('contextPressure')
+    function ChildAccess({ value, useProjection, visible, running }) {
       const permissions = useProjection('permissions')
+      const selection = useProjection('modelSelection')
       const [facts, setFacts] = useState(null)
+      const [open, setOpen] = useState(false)
+      const trigger = React.useRef(null)
       React.useEffect(() => {
         let live = true
-        if (visible) {
-          rpc('childFacts', { childId: value.childId, sourceSessionId: value.parentId, sidechatId: value.sidechatId })
-            .then(result => { if (live) setFacts(result) }).catch(() => {})
-        }
+        if (visible) rpc('childFacts', { childId: value.childId, sourceSessionId: value.parentId, sidechatId: value.sidechatId })
+          .then(result => { if (live) setFacts(result) }).catch(() => { if (live) setFacts(null) })
         return () => { live = false }
-      }, [value.childId, value.parentId, value.sidechatId, visible, running, permissions?.currentValue])
-      return h(SessionStatusBar, { selection, pressure, permissions, facts })
+      }, [value, visible, running, open, permissions?.currentValue])
+      const names = { 'workspace-write': '工作区内修改', 'read-only': '只读', 'danger-full-access': '完全访问权限', auto: '自动审核' }
+      const preset = permissions?.currentValue
+      const sandbox = names[facts?.sandbox] ?? facts?.sandbox ?? '暂无数据'
+      const label = names[preset] ?? (preset === 'custom' ? '自定义' : preset) ?? sandbox
+      const approval = ({ never: '不请求审批', ask: '按需询问' }[facts?.approval] ?? '暂无数据')
+      const last = selection?.lastUsed
+      return h(Menu, {
+        open: visible && open, onClose: () => setOpen(false), portal: true, side: 'top', autoFocus: true,
+        returnFocus: () => trigger.current,
+        anchor: h(Tooltip, { label: '访问模式，当前：' + label, side: 'top', portal: true, disabled: open },
+          h('button', { type: 'button', className: 'dsh-sc-access', ref: trigger,
+            'aria-label': '访问模式，当前：' + label, 'aria-haspopup': 'menu', 'aria-expanded': open,
+            onClick: () => setOpen(!open) },
+            h('svg', { width: 16, height: 16, viewBox: '0 0 16 16', fill: 'none', stroke: 'currentColor', strokeWidth: 1.3, 'aria-hidden': true },
+              h('path', { d: 'M8 1.5 2 4v3c0 4 3.4 6.3 6 7.5C10.6 13.3 14 11 14 7V4L8 1.5ZM5 8l2 2 4-4' })),
+            h('span', null, label), h('svg', { width: 12, height: 12, viewBox: '0 0 12 12', 'aria-hidden': true },
+              h('path', { d: 'm2 4 4 4 4-4', stroke: 'currentColor', fill: 'none' })))) },
+        h('div', { className: 'dsh-sidechat-tools-notes' },
+          h('strong', null, '当前侧边聊天 · ' + label),
+          h('div', null, '沙箱：' + sandbox), h('div', null, '交互审批：' + approval),
+          h('div', null, '宿主不支持在子会话中切换访问模式。'),
+          last && h('div', null, '上次请求：' + [last.provider, last.model, last.reasoningEffort].filter(Boolean).join(' / '))))
     }
 
-    function SidechatComposer({ kind, input, quotes, files, onFilesChange, filesLocked, status, sendLabel, disabled, onSubmit }) {
+    function EmbeddedFollowup({ sessionId, useProjection }) {
+      const input = React.useContext(EmbeddedInput)
+      if (!input?.writable || input.identity.childId !== sessionId) return null
+      const { child, identity, visible, running } = input
+      return h(FollowupComposer, {
+        key: child.sidechatId, child, childId: sessionId, visible, target: identity,
+        permission: h(ChildAccess, { value: identity, useProjection, visible, running }),
+      })
+    }
+
+
+    function SidechatComposer({ target, permission, kind, input, quotes, files, onFilesChange, attachments = [], onAttach, filesLocked, status, sendLabel, disabled, onSubmit }) {
       const [fileNotice, setFileNotice] = useState('')
+      const attach = files => {
+        if (filesLocked || files.length === 0) return
+        const next = [...attachments]
+        for (const file of files) {
+          const { name, size, type } = file
+          const ext = name.split('.').pop().toLowerCase()
+          const mediaType = Object.hasOwn(imageTypes, ext) ? imageTypes[ext] :
+            Object.values(imageTypes).includes(type) ? type : undefined
+          if (type.startsWith('image/') && !mediaType) return setFileNotice('请选择 PNG、JPEG、WebP 或 GIF 图片。')
+          if (!name.trim() || name.length > 255 || /[\\/:*?"<>|\x00-\x1f]/u.test(name)) return setFileNotice('文件名不可用，请重新选择。')
+          next.push(Object.defineProperty({ id: uuid(), name, size, mediaType }, 'file', { value: file }))
+        }
+        if (next.length > 8 || next.reduce((n, item) => n + item.size, 0) > 12 * 1024 * 1024) {
+          return setFileNotice('未添加。最多 8 个附件，共 12 MB。')
+        }
+        onAttach(next)
+        setFileNotice('')
+        input.ref.current?.focus({ preventScroll: true })
+        return true
+      }
       const remove = path => {
         onFilesChange(files.filter(value => value !== path))
         setFileNotice('')
@@ -1359,9 +1601,36 @@ window.__ModuleLoader__.load({
       }
       return h('form', {
         className: 'dsh-sidechat-composer', 'data-sidechat-input': kind,
+        onPasteCapture: event => {
+          const files = Array.from(event.clipboardData.files)
+          if (files.length) { event.preventDefault(); event.stopPropagation(); attach(files) }
+        },
+        onDragOverCapture: event => {
+          if (event.dataTransfer.types.includes('Files')) { event.preventDefault(); event.stopPropagation() }
+        },
+        onDropCapture: event => {
+          if (event.dataTransfer.types.includes('Files')) {
+            event.preventDefault(); event.stopPropagation(); attach(Array.from(event.dataTransfer.files))
+          }
+        },
         onSubmit: event => { event.preventDefault(); void onSubmit() },
       },
-      quotes,
+      quotes && h('div', { className: 'dsh-sc-quotes' }, quotes),
+      !attachments.length ? null : h('div', { className: 'dsh-sidechat-file-list', role: 'group', 'aria-label': '待发送附件' },
+        attachments.map(item => h('div', {
+          key: item.id, className: 'dsh-sidechat-file-reference', title: item.name + ' · ' + item.size + ' B',
+          'data-sidechat-attachment': '',
+        },
+        item.mediaType && item.file ? h(ImagePreview, { file: item.file }) : h(IconPaperclipOutlineRegular, { size: 14 }),
+        h('span', null, (item.file ? '' : '需重选 · ') + item.name),
+        h('button', {
+          type: 'button', 'aria-label': '移除附件：' + item.name, disabled: filesLocked,
+          onClick: () => {
+            onAttach(attachments.filter(other => other !== item))
+            setFileNotice('')
+            input.ref.current?.focus({ preventScroll: true })
+          },
+        }, '×')))),
       files.length === 0 ? null : h('div', { className: 'dsh-sidechat-file-list', role: 'group', 'aria-label': '文件路径引用' },
         files.map(path => {
           const name = path.split(/[\\/]/).at(-1)
@@ -1389,12 +1658,18 @@ window.__ModuleLoader__.load({
       ),
       h('div', { className: 'dsh-sidechat-composer-footer' },
         h(ComposerTools, {
-          disabled: filesLocked,
+          disabled: filesLocked, target,
+          onAttach: attach,
           onAdd: paths => onFilesChange([...new Set([...files, ...paths])]),
           onNotice: setFileNotice,
         }),
-        h('span', { role: 'status', className: 'dsh-sidechat-composer-status' }, fileNotice || status),
-        h('button', { type: 'submit', disabled, className: 'dsh-sidechat-composer-submit' }, sendLabel),
+        target && permission,
+        h('span', { role: 'status', className: 'dsh-sidechat-composer-status' }, filesLocked ? status : fileNotice || status),
+        h(Tooltip, { label: sendLabel, side: 'top', portal: true },
+          h('button', { type: 'submit', disabled, className: 'dsh-sidechat-composer-submit', 'aria-label': sendLabel },
+            h('svg', { width: 16, height: 16, viewBox: '0 0 16 16', fill: 'none', stroke: 'currentColor', strokeWidth: 2, 'aria-hidden': true },
+              h('path', { d: sendLabel === '核对提交状态' ? 'M13 7a5 5 0 1 0-1 4M9 7h4V3' : 'M8 15V2M2 8l6-6 6 6' })))),
+
       ))
     }
 
@@ -1402,10 +1677,20 @@ window.__ModuleLoader__.load({
       const questionRef = React.useRef(null)
       const autoOpen = React.useRef(false)
       const [busy, setBusy] = useState(false)
-      const [error, setError] = useState('')
+      const [error, setError] = useState(draft.quoteLocked && !draft.createdChild ? createUnknown : '')
       const [hasText, setHasText] = useState(String(draft.question ?? '').trim() !== '')
-      const [quote, setQuote] = useState(draft.quote ?? '')
+      const [quotes, setQuotes] = useState(() => draft.quoteParts ?? (draft.quote ? [draft.quote] : []))
+      function changeQuotes(parts) {
+        if (draft.quoteLocked || draft.createdChild) return
+        draft.quoteParts = parts
+        draft.quote = parts.join('\n\n')
+        setQuotes(parts)
+        persistDrafts()
+        questionRef.current?.focus({ preventScroll: true })
+      }
       const [files, setFiles] = useState(() => referencePaths(draft.fileReferences))
+      const [attachments, setAttachments] = useState(draft.attachments ?? [])
+      const [uploadError, setUploadError] = useState('')
       const changeFiles = paths => {
         if (draft.quoteLocked) return
         draft.fileReferences = paths
@@ -1414,6 +1699,20 @@ window.__ModuleLoader__.load({
       }
       const [contextStatus, setContextStatus] = useState(Object.hasOwn(draft, 'throughSeq') ? 'ready' : 'loading')
       const [createdChild, setCreatedChild] = useState(draft.createdChild ?? null)
+      React.useLayoutEffect(() => {
+        if (!visible || createdChild !== null) return
+        const destination = {
+          parentId: draft.sourceSessionId, node: questionRef.current,
+          canQuote: () => !draft.quoteLocked && !draft.createdChild && !questionRef.current?.disabled,
+          addQuote(text) {
+            const parts = draft.quoteParts ?? (draft.quote ? [draft.quote] : [])
+            const value = text.replace(/\r\n?/g, '\n').trim()
+            changeQuotes(parts.includes(value) ? parts : [...parts, value])
+          },
+        }
+        quoteTargets.add(destination)
+        return () => quoteTargets.delete(destination)
+      }, [draft, visible, createdChild])
       React.useLayoutEffect(() => {
         if (visible && createdChild === null) questionRef.current?.focus({ preventScroll: true })
       }, [visible, createdChild])
@@ -1428,6 +1727,7 @@ window.__ModuleLoader__.load({
       }, [contextStatus, createdChild, draft])
       const acceptChild = (result, canOpen = true) => {
         rememberChild({ ...result, title: result.title ?? displayTitle(draft.question, '侧边聊天') })
+        if (canOpen) delete draft.attachments
         draft.createdChild = {
           childId: result.childId,
           parentSessionId: result.parentSessionId,
@@ -1450,12 +1750,21 @@ window.__ModuleLoader__.load({
       }, [visible, createdChild])
       const submit = async () => {
         const question = String(questionRef.current?.value ?? '').trim()
-        if (busy || question === '' || contextStatus !== 'ready') return
+        if (busy || draft.quoteLocked || question === '' || contextStatus !== 'ready') return
         setBusy(true); setError('')
         draft.quoteLocked = true
         persistDrafts()
         try {
+          setUploadError('')
+          let parts
+          try { parts = await encodeUploads(attachments) } catch {
+            draft.quoteLocked = false
+            persistDrafts()
+            setUploadError('附件读取失败，未发送。请移除并重新选择。')
+            return
+          }
           const result = await rpc('create', {
+            attachments: parts,
             sidechatId: draft.sidechatId,
             sourceSessionId: draft.sourceSessionId,
             quote: draft.quote,
@@ -1465,6 +1774,12 @@ window.__ModuleLoader__.load({
             mode: 'recent',
             throughSeq: draft.throughSeq,
           })
+          if (result.status === 'not-submitted') {
+            draft.quoteLocked = false
+            persistDrafts()
+            setUploadError(result.message)
+            return
+          }
           acceptChild(result)
           setError('')
         } catch (failure) {
@@ -1511,7 +1826,7 @@ window.__ModuleLoader__.load({
           await rpc('abandon', { sidechatId: draft.sidechatId })
           const sourceSessionId = draft.sourceSessionId
           const quote = draft.quote
-          openDraft(sourceSessionId, quote, undefined, { question: currentQuestion, fileReferences: files })
+          openDraft(sourceSessionId, quote, undefined, { question: currentQuestion, quoteParts: draft.quoteParts, fileReferences: files, attachments })
           drafts.delete(draft.sidechatId)
           persistDrafts()
           try { onClose?.() } catch {}
@@ -1549,14 +1864,18 @@ window.__ModuleLoader__.load({
           ),
         ),
         h(SidechatComposer, {
-          kind: 'first', files, onFilesChange: changeFiles, filesLocked: busy || Boolean(draft.quoteLocked),
-          quotes: quote === '' ? null : h(QuoteCard, { text: quote, onRemove: busy || draft.quoteLocked ? undefined : () => {
+          kind: 'first', attachments, status: uploadError,
+          onAttach: items => {
             if (draft.quoteLocked) return
-            draft.quote = ''
-            setQuote('')
+            draft.attachments = items
+            setAttachments(items)
+            setUploadError('')
             persistDrafts()
-            questionRef.current?.focus({ preventScroll: true })
-          } }),
+          },
+          files, onFilesChange: changeFiles, filesLocked: busy || Boolean(draft.quoteLocked),
+          quotes: quotes.length ? quotes.map(text => h(QuoteCard, {
+            key: text, text, onRemove: busy || draft.quoteLocked ? undefined : () => changeQuotes(quotes.filter(q => q !== text)),
+          })) : null,
           input: {
             ref: questionRef,
             defaultValue: draft.question ?? '',
@@ -1569,11 +1888,11 @@ window.__ModuleLoader__.load({
               persistDrafts()
             },
           },
-          disabled: busy || !hasText || contextStatus !== 'ready',
+          disabled: busy || Boolean(draft.quoteLocked) || !hasText || contextStatus !== 'ready',
           sendLabel: busy ? '正在发送…' : '发送问题',
           onSubmit: submit,
         }),
-        h(SessionStatusBar, { draft: true }),
+        h('div', { className: 'dsh-sc-status-wrap' }, '发送首问时确定权限与模型'),
       )
     }
 
@@ -1892,33 +2211,36 @@ window.__ModuleLoader__.load({
       })
     }
 
-    function LifecycleConfirmation({ onClose, onConfirm }) {
+    function LifecycleConfirmation({ restoring, onClose, onConfirm }) {
       const dialog = React.useRef(null)
       const cancel = React.useRef(null)
-      const title = '结束并归档侧边聊天'
+      const title = restoring ? '恢复侧边聊天？' : '归档侧边聊天？'
       React.useLayoutEffect(() => {
         const modal = dialog.current
         modal.showModal()
         cancel.current.focus()
         return () => { if (modal.open) modal.close() }
       }, [])
-      return h('dialog', { ref: dialog, 'aria-label': title, style: styles.dialog, onClose },
+      return h('dialog', { ref: dialog, className: 'dsh-sc-modal', 'aria-label': title, style: styles.dialog, onClose },
         h('h2', { style: styles.dialogTitle }, title),
-        h('p', null, '结束会停止当前回答，并清理尚未执行的侧边聊天追问。已有记录会保留。归档后只能查看，恢复原侧边聊天后可继续追问。'),
+        h('p', null, restoring ? '可在原会话继续追问。' : '将停止当前回答并清空排队追问。记录保留，归档后只读。'),
         h('div', { style: styles.dialogActions },
           h('button', {
             type: 'button', ref: cancel, style: styles.toolbarButton,
             onClick: () => dialog.current.close(),
           }, '取消'),
-          h('button', { type: 'button', style: styles.send, onClick: onConfirm }, '确认结束并归档'),
+          h('button', { type: 'button', style: styles.send, onClick: onConfirm }, restoring ? '恢复' : '归档'),
         ),
       )
     }
 
     function useLifecycleActions(value, running, visible) {
       const state = useLifecycle(value.sidechatId)
-      const [confirmEnd, setConfirmEnd] = useState(false)
-      const archiveTrigger = React.useRef(null)
+      const [confirmation, setConfirmation] = useState(null)
+      const ask = action => trigger => setConfirmation({ action, trigger, sidechatId: value.sidechatId })
+      React.useEffect(() => {
+        if (!visible || confirmation?.sidechatId !== value.sidechatId) setConfirmation(null)
+      }, [visible, value.sidechatId, confirmation])
       React.useEffect(() => {
         if (!visible) return
         void requestLifecycle(value)
@@ -1930,9 +2252,14 @@ window.__ModuleLoader__.load({
       const changing = changingLifecycle(state)
       const available = record?.sourceState === 'active'
       const confirm = () => {
-        const current = lifecycles.get(value.sidechatId)?.record
-        setConfirmEnd(false)
-        if (current?.sourceState === 'active' && ['active', 'ending'].includes(current.lifecycle)) {
+        setConfirmation(null)
+        const latest = lifecycles.get(value.sidechatId)
+        const current = latest?.record
+        if (!visible || confirmation?.sidechatId !== value.sidechatId || changingLifecycle(latest)
+          || current?.sourceState !== 'active') return
+        if (confirmation.action === 'restore') {
+          if (current.lifecycle === 'archived') void requestLifecycle(value, 'restoreSidechat')
+        } else if (['active', 'ending'].includes(current.lifecycle)) {
           void requestLifecycle(value, 'endSidechat', { confirm: true })
         }
       }
@@ -1955,10 +2282,7 @@ window.__ModuleLoader__.load({
       const endLabel = isActive ? '结束并归档' : !changing && available && record?.lifecycle === 'ending'
         ? '继续结束并归档' : null
       const actions = [
-        endLabel === null ? null : { id: 'archive', label: endLabel, onClick: trigger => {
-          archiveTrigger.current = trigger
-          setConfirmEnd(true)
-        } },
+        endLabel === null ? null : { id: 'archive', label: endLabel, onClick: ask('archive') },
         isActive && running ? {
           id: 'stop', label: '停止本轮', disabled: !Number.isSafeInteger(record.stopTurnSeq),
           onClick: () => {
@@ -1966,17 +2290,20 @@ window.__ModuleLoader__.load({
           },
         } : null,
         isArchived ? { id: 'restore', label: '恢复侧边聊天', disabled: changing || !available,
-          onClick: () => void requestLifecycle(value, 'restoreSidechat') } : null,
+          onClick: ask('restore') } : null,
         showRecheck ? { id: 'recheck', label: '核对状态', disabled: Boolean(state?.pending),
           onClick: () => void requestLifecycle(value) } : null,
       ]
       const retention = isArchived ? '归档会保留记录。侧边聊天插件暂不支持单独永久删除侧边聊天。' : ''
       return {
-        writable: isActive, actions, notes: [status, retention],
-        confirmation: confirmEnd ? h(LifecycleConfirmation, { onClose: () => {
-          setConfirmEnd(false)
-          restoreActionFocus(archiveTrigger.current)
-        }, onConfirm: confirm }) : null,
+        writable: isActive, actions, status, retention, isArchived,
+        confirmation: visible && confirmation?.sidechatId === value.sidechatId ? h(LifecycleConfirmation, {
+          restoring: confirmation.action === 'restore', onConfirm: confirm,
+          onClose: () => {
+            setConfirmation(null)
+            restoreActionFocus(confirmation.trigger)
+          },
+        }) : null,
       }
     }
 
@@ -1990,7 +2317,6 @@ window.__ModuleLoader__.load({
     function SnapshotSaveDialog({ preview, busy, message, onConfirm, onRefresh, onClose }) {
       const dialog = React.useRef(null)
       const cancel = React.useRef(null)
-      const [target, setTarget] = useState(preview.workspaceId ?? '')
       React.useLayoutEffect(() => {
         const modal = dialog.current
         modal.showModal()
@@ -1999,44 +2325,30 @@ window.__ModuleLoader__.load({
       }, [])
       const isReady = preview.status === 'ready'
       const isPending = preview.status === 'pending'
-      const workspaces = preview.workspaces ?? []
-      const selected = workspaces.find(workspace => workspace.id === target && workspace.available !== false)
       const range = snapshotRange(preview.snapshot)
-      const canConfirm = isPending || (selected !== undefined && range !== '' && Number.isSafeInteger(preview.snapshot.throughSeq))
-      const detail = isPending ? '保存结果待确认。原保存记录会保留，请核对并恢复保存。'
-        : preview.status === 'not-ready' ? '暂时没有可保存的轮次。侧边聊天记录会保留，请等回答完成后重新检查。'
-          : !workspaces.some(workspace => workspace.available !== false)
-            ? '暂无可用的目标工作区。侧边聊天记录会保留，请恢复或添加工作区后重新打开保存。' : ''
+      const canConfirm = isPending || (isReady && preview.available === true && !!preview.workspaceId
+        && range !== '' && Number.isSafeInteger(preview.snapshot.throughSeq))
+      const detail = isPending ? '保存结果待确认，请核对原保存记录。'
+        : !isReady ? preview.message || '完成至少一轮侧边聊天后即可保存。'
+          : !canConfirm ? '来源工作区不可用，请恢复后重新检查。' : ''
       return h('dialog', {
-        ref: dialog, 'aria-label': '保存为独立会话', onClose,
+        ref: dialog, className: 'dsh-sc-modal', 'aria-label': '保存为独立会话', onClose,
         style: styles.dialog,
       },
         h('h2', { style: styles.dialogTitle }, isPending ? '核对保存' : '保存为独立会话'),
-        isReady ? h('label', { style: { display: 'grid', gap: 6 } },
-          '目标工作区',
-          h('select', {
-            value: target, disabled: busy,
-            style: { ...styles.select, maxWidth: '100%' },
-            onChange: event => setTarget(event.target.value),
-          },
-            h('option', { value: '', disabled: true }, '选择目标工作区'),
-            ...workspaces.map(workspace => h('option', {
-              key: workspace.id, value: workspace.id, disabled: workspace.available === false,
-            }, workspace.name ?? workspace.id)),
-          ),
-          selected?.path ? h('small', { style: { overflowWrap: 'anywhere' } }, selected.path) : null,
-        ) : isPending ? h('p', null, '目标工作区　', workspaceLabel(preview)) : null,
-        range !== '' ? h('p', null, '快照范围　', range) : isPending ? h('p', null, '旧保存记录未记录快照范围。') : null,
-        isReady ? h('p', null, '接下来的追问留在原侧边聊天。') : null,
-        isPending ? h('p', null, '核对原保存记录中的独立会话。') : null,
+        (isReady || isPending) && h('dl', null,
+          h('dt', null, isPending ? '原保存工作区' : '来源工作区'),
+          h('dd', null, workspaceLabel(preview)),
+          h('dt', null, '快照范围'), h('dd', null, range || '未记录')),
+        isReady && h('p', { className: 'dsh-sc-hint' }, '后续追问只保留在原侧边聊天中。'),
         h('div', { role: 'status', style: { ...styles.statusLine, padding: '4px 0' } },
           busy ? '正在处理保存…' : (message || detail),
         ),
         h('div', { style: styles.dialogActions },
           h('button', { type: 'button', ref: cancel, style: styles.toolbarButton, onClick: () => dialog.current.close() }, '取消'),
-          isReady || isPending ? h('button', {
+          canConfirm ? h('button', {
             type: 'button', style: styles.send, disabled: busy || !canConfirm,
-            onClick: () => onConfirm(isPending ? preview.workspaceId : target),
+            onClick: () => onConfirm(preview.workspaceId),
           }, isPending ? '核对并恢复保存' : '确认保存') : h('button', {
             type: 'button', style: styles.toolbarButton, disabled: busy, onClick: onRefresh,
           }, '重新检查'),
@@ -2129,10 +2441,13 @@ window.__ModuleLoader__.load({
       const actions = [...primary, ...lifecycle.actions.filter(action => action !== stop), resultsAvailable ? delivery : null].filter(Boolean)
       const saveDialogOpen = preview !== null && writable
       const savedStatus = saved ? `已保存至 ${workspaceLabel(overview)}` + (range === '' ? '' : ` · ${range}`) : ''
-      const status = [savedStatus, ...lifecycle.notes, saveDialogOpen ? '' : message].filter(Boolean).join(' ')
+      const status = [lifecycle.status, saveDialogOpen ? '' : message].filter(Boolean).join(' ')
       return h(React.Fragment, null,
         h(SidechatActionRow, { actions, primaryCount: primary.length }),
-        status === '' ? null : h('div', { style: { ...styles.statusLine, overflowWrap: 'anywhere' }, role: 'status' }, status),
+        (saved || status) && h('div', { className: 'dsh-sc-meta', style: { ...styles.statusLine, overflowWrap: 'anywhere' } },
+          status && h('strong', { role: 'status' }, status),
+          lifecycle.isArchived && h('details', null, h('summary', null, '归档说明'), lifecycle.retention),
+          saved && h('details', null, h('summary', { title: savedStatus }, '已保存'), savedStatus)),
         saveDialogOpen ? h(SnapshotSaveDialog, {
           key: preview.status + ':' + preview.workspaceId + ':' + preview.snapshot?.throughSeq,
           preview, busy, message, onConfirm: workspaceId => void save(workspaceId),
@@ -2149,10 +2464,11 @@ window.__ModuleLoader__.load({
       return props.renderSlot('conversation.session', { view: 'chat' })
     }
 
-    function FollowupComposer({ child, childId, visible }) {
+    function FollowupComposer({ child, childId, visible, target, permission }) {
       const key = 'dsh-sidechat:followup:' + window.location.origin + ':' + child.sidechatId
       const [draft, setDraft] = useState(() => {
         try {
+          if (followupFiles.has(key)) return followupFiles.get(key)
           const stored = JSON.parse(window.sessionStorage.getItem(key) ?? 'null')
           if (typeof stored?.question === 'string') {
             const quotes = Array.isArray(stored.quotes)
@@ -2168,6 +2484,8 @@ window.__ModuleLoader__.load({
       const inputRef = React.useRef(null)
       const draftRef = React.useRef(draft)
       const saveDraft = value => {
+        if (value.attachments?.length) followupFiles.set(key, value)
+        else followupFiles.delete(key)
         draftRef.current = value
         setDraft(value)
         try { window.sessionStorage.setItem(key, JSON.stringify(value)) } catch {}
@@ -2182,12 +2500,21 @@ window.__ModuleLoader__.load({
             const quote = text.replace(/\r\n?/g, '\n').trim()
             const quotes = current.quotes ?? []
             if (!quotes.includes(quote)) saveDraft({ ...current, quotes: [...quotes, quote] })
-            setFeedback('已加入当前侧边聊天输入框（未发送）')
+            setFeedback('')
             focusInput()
           },
         }
         followupInputs.set(childId, input)
-        return () => { if (followupInputs.get(childId) === input) followupInputs.delete(childId) }
+        const destination = {
+          parentId: childParents.get(childId)?.parentSessionId, node: inputRef.current,
+          canQuote: () => sidechatWritable(child.sidechatId) && input.canQuote(),
+          addQuote: input.addQuote,
+        }
+        quoteTargets.add(destination)
+        return () => {
+          quoteTargets.delete(destination)
+          if (followupInputs.get(childId) === input) followupInputs.delete(childId)
+        }
       }, [childId, key, visible])
       const submit = async () => {
         const current = draftRef.current
@@ -2199,17 +2526,28 @@ window.__ModuleLoader__.load({
         const checkOnly = current.requestId !== undefined
         const requestId = current.requestId ?? uuid()
         const quoted = (current.quotes ?? []).map(text => text.split('\n').map(line => `> ${line}`).join('\n'))
-        if (!checkOnly) saveDraft({ ...current, requestId })
         try {
+          let parts
+          if (!checkOnly) {
+            try { parts = await encodeUploads(current.attachments) } catch {
+              setFeedback('附件读取失败，未发送。请移除并重新选择。')
+              return
+            }
+            saveDraft({ ...current, requestId })
+          }
           const result = await rpc('followup', {
             sidechatId: child.sidechatId, sourceSessionId: child.parentSessionId, childId,
             question: appendFileReferences([...quoted, question].join('\n\n'), current.fileReferences ?? []),
-            requestId, checkOnly,
+            requestId, checkOnly, attachments: parts,
           })
           if (result.status === 'accepted') {
             saveDraft({ question: '' })
           } else if (result.status === 'not-submitted') {
-            saveDraft({ question: current.question, quotes: current.quotes, fileReferences: current.fileReferences })
+            saveDraft({ ...current, requestId: undefined })
+            if (current.attachments?.length && result.message) {
+              setFeedback(result.message)
+              return
+            }
             setFeedback(followupRetryNotes.get(result.message) ?? '追问尚未提交。问题已保留，可以重新发送。')
           } else {
             setFeedback('追问提交待确认。问题已保留，请核对提交状态。')
@@ -2225,22 +2563,26 @@ window.__ModuleLoader__.load({
       const status = feedback || (checkOnly ? '追问状态待确认' : '')
       const filesLocked = busy || checkOnly
       return h(SidechatComposer, {
-        kind: 'followup', status, files: draft.fileReferences ?? [], filesLocked,
+        kind: 'followup', status, target, permission, attachments: draft.attachments,
+        onAttach: items => {
+          if (sending.current || draftRef.current.requestId !== undefined || !sidechatWritable(child.sidechatId)) return
+          saveDraft({ ...draftRef.current, attachments: items })
+          setFeedback('')
+        },
+        files: draft.fileReferences ?? [], filesLocked,
         onFilesChange: paths => {
           const current = draftRef.current
           if (sending.current || current.requestId !== undefined || !sidechatWritable(child.sidechatId)) return
           saveDraft({ ...current, fileReferences: paths })
           setFeedback('')
         },
-        quotes: draft.quotes?.length ? h('div', {
-          style: { display: 'grid', gap: 8, maxBlockSize: 'min(10rem, 22dvh)', overflowY: 'auto' },
-        }, draft.quotes.map(text => h(QuoteCard, { key: text, text, onRemove: filesLocked ? undefined : () => {
+        quotes: draft.quotes?.length ? draft.quotes.map(text => h(QuoteCard, { key: text, text, onRemove: filesLocked ? undefined : () => {
           const current = draftRef.current
           if (sending.current || current.requestId !== undefined) return
           saveDraft({ ...current, quotes: (current.quotes ?? []).filter(value => value !== text) })
           setFeedback('')
           focusInput()
-        } }))) : null,
+        } })) : null,
         input: {
           ref: inputRef, value: draft.question, disabled: busy, readOnly: checkOnly,
           placeholder: '在当前侧边聊天中继续追问', 'aria-label': '在当前侧边聊天中继续追问',
@@ -2290,18 +2632,14 @@ window.__ModuleLoader__.load({
       })
       return h('div', {
         className: 'dsh-sidechat-history-view',
-        'data-sidechat-child': sessionId,
+        'data-sidechat-child': sessionId, 'data-sc-writable': String(Boolean(identity && lifecycleWritable(state))),
         style: { display: 'flex', flexDirection: 'column', flex: 1, minHeight: 0, minWidth: 0 },
       },
-        h('style', null, '.dsh-sidechat-history-view [data-conversation-region="composer"] { display: none; }'),
         identity === undefined ? null : h(ChildToolbar, { value: identity, running: session.running, visible }),
-        h('div', { style: { display: 'flex', flex: 1, minHeight: 0 } }, content),
+        h(EmbeddedInput.Provider, { value: identity && { identity, child, visible, running: session.running, writable: lifecycleWritable(state) } },
+          h('div', { style: { display: 'flex', flex: 1, minHeight: 0 } }, content)),
         identity && h(DraftNotice, { sessionId: identity.parentId, actorId: sessionId }),
         identity && h(HandoffInbox, { key: sessionId, actorId: sessionId, sourceId: identity.parentId, running: session.running, visible }),
-        child === undefined || !lifecycleWritable(state) ? null : h(FollowupComposer, {
-          key: child.sidechatId, child, childId: sessionId, visible,
-        }),
-        identity && h(ChildStatus, { key: sessionId, value: identity, useProjection, visible, running: session.running }),
       )
     }
 
@@ -2328,7 +2666,7 @@ window.__ModuleLoader__.load({
           replaceWithChild: async child => {
             const reference = currentCtx.sessions.retain({
               parentSessionId: child.parentSessionId, childSessionId: child.childId, mode: 'continuable',
-            }, { source: 'sidechat', signal: info.tab.signal })
+            }, { source: 'sidechat', facets: { conversation: true }, signal: info.tab.signal })
             try {
               const binding = await reference.ready
               if (binding.session.getSnapshot().openState !== 'open' || currentTab.current?.visible !== true) return false
@@ -2364,8 +2702,37 @@ window.__ModuleLoader__.load({
       )
     }
 
+    // rc.1 presents spawn prompts as collapsed task notifications. Only project
+    // a verified side-chat activation in the chat view. Leave durable attribution,
+    // other agents, normal messages, and trajectory rendering alone.
+    const initialQuestionView = {
+      kind: 'sidechat-first-question',
+      target: 'chat',
+      match(event) {
+        if (event.type !== 'user/message' || event.surfaceOp !== 'append') return null
+        const { id, source, content } = event.data
+        if (source?.kind !== 'agent-message' || source.form !== 'relay'
+          || !firstReceipts.has(id) || firstReceipts.get(id) !== source.senderSessionId
+          || content?.[0]?.type !== 'text' || content[0].text !== 'Agent lead sent a message: '
+          || content[1]?.type !== 'text') return null
+        return { id, role: 'start', exclusive: true }
+      },
+      start(_context, { event }) {
+        return { kind: 'user', seq: event.seq, time: event.time,
+          source: event.data.source, content: event.data.content.slice(1) }
+      },
+      update: context => context.state,
+      buildViewNode(context) {
+        if (!context.start || !context.state) return null
+        return { key: context.key, id: context.id, kind: 'user', target: 'chat',
+          anchorSeq: context.state.seq, location: context.start.location,
+          visibility: 'visible', groupTree: 'exchange', data: context.state }
+      },
+    }
+
     function apply(ctx) {
       currentCtx = ctx
+      ctx.uiConversation.events?.register(initialQuestionView)
       restoreOpenDraftTitles()
       ctx.effect(() => {
         const css = document.createElement('style')
@@ -2403,11 +2770,22 @@ window.__ModuleLoader__.load({
             kind: 'unavailable', childId: parsed.childId, parentId: parsed.parent, sidechatId: parsed.sidechatId,
           }
           try {
+            // rc.1 retains transport separately from conversation projection. Keep the
+            // latter for this tab's lifetime, including when restored from history.
+            if (!childParents.has(parsed.childId)) {
+              // A cold restored tab has no in-memory receipt yet. Failure leaves
+              // the native task notification and never prevents transcript access.
+              const source = await rpc('resolveSource', { sessionId: parsed.childId }).catch(() => null)
+              if (signal.aborted) return
+              if (source?.sidechatId === parsed.sidechatId && source.sourceSessionId === parsed.parent) {
+                rememberChild({ ...source, childId: parsed.childId, parentSessionId: parsed.parent })
+              }
+            }
             reference = ctx.sessions.retain({
               parentSessionId: parsed.parent,
               childSessionId: parsed.childId,
               mode: 'continuable',
-            }, { source: 'sidechat', signal })
+            }, { source: 'sidechat', facets: { conversation: true }, signal })
             childParents.set(parsed.childId, { sidechatId: parsed.sidechatId, parentSessionId: parsed.parent })
             const binding = await reference.ready
             if (binding.session.getSnapshot().openState !== 'open') {
@@ -2514,6 +2892,9 @@ window.__ModuleLoader__.load({
         id: 'sidechat-open',
         order: 100,
       }, OpenButton)), 'sidechat: composer bridge')
+      ctx.effect(() => ctx.slots.inject('conversation.input.left', () => ctx.slots.register({
+        name: 'conversation.input.left', id: 'sidechat-followup', order: 101,
+      }, EmbeddedFollowup)), 'sidechat: protected followup')
 
       ctx.effect(() => ctx.slots.inject('conversation.input.dock', () => ctx.slots.register({
         name: 'conversation.input.dock',
@@ -2531,6 +2912,6 @@ window.__ModuleLoader__.load({
       }, SourceHistoryButton)), 'sidechat: source history')
     }
 
-    return { name: 'dsh-sidechat', inject: ['connection', 'slots', 'sessions', 'uiConversation', 'uiWorkspace', 'sidebarRight', 'sidebarRightTabs', 'resources'], apply }
+    return { name: 'dsh-sidechat', inject: ['connection', 'slots', 'sessions', 'contextMenus', 'uiConversation', 'uiWorkspace', 'sidebarRight', 'sidebarRightTabs', 'resources'], apply }
   },
 })

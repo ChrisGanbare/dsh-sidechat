@@ -164,7 +164,7 @@ async function createHarness(chats, options = {}) {
   } : undefined
   const sessions = { get: id => options.liveSessions?.[id] ?? agents.get(id)?.session }
   const ctx = {
-    get: name => name === 'sessionPersistence' ? persistence : name === 'sessions' ? sessions : undefined,
+    get: name => name === 'attachments' ? options.attachments : name === 'sessionPersistence' ? persistence : name === 'sessions' ? sessions : undefined,
     logger: { info() {}, warn: message => calls.warnings.push(message) },
     effect: fn => {
       const cleanup = fn()
@@ -621,6 +621,9 @@ test('default save reuses the recorded original Workspace after attach failure',
   ], { events: { r1: rootEvents } })
   try {
     await h.call('list', {})
+    await assert.rejects(h.call('promote', { sidechatId: 's1' }), /来源工作区/)
+    assert.equal(h.calls.attach, 0)
+    h.workspaces[0].sessionIds.push('p1')
     const result = await h.call('promote', { sidechatId: 's1' })
     assert.equal(typeof result.promotedSessionId, 'string')
     assert.equal(h.calls.attach, 1)
@@ -647,9 +650,9 @@ test('save needs a completed round and confirmation of the same Workspace and ra
     assert.deepEqual(preview.workspaces.map(({ id, name, available }) => [id, name, available]), [
       ['w1', '来源工作区', true],
     ])
-    await assert.rejects(h.call('promote', { ...sidechat, workspaceId: 'w1' }), /确认目标工作区和快照范围/)
-    await assert.rejects(h.call('promote', { ...sidechat, throughSeq: 5 }), /确认目标工作区和快照范围/)
-    await assert.rejects(h.call('promote', { ...sidechat, workspaceId: 'wrong', throughSeq: 5 }), /工作区不存在/)
+    await assert.rejects(h.call('promote', { ...sidechat, workspaceId: 'w1' }), /确认来源工作区和快照范围/)
+    await assert.rejects(h.call('promote', { ...sidechat, throughSeq: 5 }), /确认来源工作区和快照范围/)
+    await assert.rejects(h.call('promote', { ...sidechat, workspaceId: 'wrong', throughSeq: 5 }), /来源工作区/)
     assert.equal(h.calls.createRoot, 0)
     assert.equal(h.calls.attach, 0)
   } finally { await h.cleanup() }
@@ -690,12 +693,25 @@ test('save freezes the confirmed completed turns even after more progress, witho
     assert.deepEqual(preview.snapshot, { throughSeq, completedTurns: 2 })
     assert.equal(preview.workspaceId, 'w1')
     h.events.set('c1', numberedHistory([...events, ...next]))
-    const request = { sidechatId: 's1', workspaceId: 'w2', throughSeq }
+    assert.deepEqual(preview.workspaces.map(w => w.id), ['w1'])
+    const request = { sidechatId: 's1', workspaceId: 'w1', throughSeq }
+    await assert.rejects(h.call('promote', { ...request, workspaceId: 'w2' }), /来源工作区/)
+    h.workspaces[1].sessionIds.push('p1')
+    assert.equal((await h.call('promotePreview', request)).status, 'not-ready')
+    await assert.rejects(h.call('promote', request), /来源工作区/)
+    h.workspaces[0].sessionIds.length = 0
+    await assert.rejects(h.call('promote', request), /来源工作区/)
+    h.workspaces[1].sessionIds.length = 0
+    assert.equal((await h.call('promotePreview', request)).status, 'not-ready')
+    await assert.rejects(h.call('promote', request), /来源工作区/)
+    assert.equal(h.calls.createRoot, 0)
+    assert.equal(h.calls.attach, 0)
+    h.workspaces[0].sessionIds.push('p1')
     const [saved, same] = await Promise.all([h.call('promote', request), h.call('promote', request)])
     assert.deepEqual(same, saved)
     assert.deepEqual(saved.snapshot, preview.snapshot)
-    assert.equal(saved.workspaceId, 'w2')
-    assert.equal(saved.workspaceName, '另一个工作区')
+    assert.equal(saved.workspaceId, 'w1')
+    assert.equal(saved.workspaceName, '来源工作区')
     assert.equal(h.calls.createRoot, 1)
     assert.equal(h.calls.attach, 1)
     assert.deepEqual(h.calls.resumes, [], 'reading a cold child must not resume it')
@@ -724,7 +740,7 @@ test('save freezes the confirmed completed turns even after more progress, witho
 
 test('save recovers a lost attach receipt without creating or attaching again', async () => {
   const childEvents = numberedHistory(completedRound(1, 'q1', 'a1'))
-  const h = await createHarness([baseChat()], { childEvents, alternateWorkspace: true })
+  const h = await createHarness([baseChat()], { workspaceMembers: ['p1'], childEvents, alternateWorkspace: true })
   try {
     const request = { sidechatId: 's1', workspaceId: 'w1', throughSeq: childEvents.at(-1).seq }
     const workspace = h.workspaces[0]
@@ -741,7 +757,7 @@ test('save recovers a lost attach receipt without creating or attaching again', 
     }
     await assert.rejects(h.call('promote', request), /保存尚未确认/)
     const rootId = h.calls.roots[0].sessionId
-    assert.deepEqual(workspace.sessionIds, [rootId])
+    assert.deepEqual(workspace.sessionIds, ['p1', rootId])
     const pending = await h.call('promotePreview', request)
     assert.equal(pending.status, 'pending')
     assert.equal(pending.workspaceId, 'w1')
@@ -921,7 +937,7 @@ test('legacy child without prompt can be saved by activation message ID', async 
       messageId: 'm1',
     }),
   ], {
-    childEvents: numberedHistory(completedRound(1, 'legacy prompt', 'legacy answer')),
+    workspaceMembers: ['p1'], childEvents: numberedHistory(completedRound(1, 'legacy prompt', 'legacy answer')),
   })
   try {
     const preview = await h.call('promotePreview', { sidechatId: 's1' })
@@ -951,7 +967,7 @@ test('invalid Workspace directory is rejected before creating a root', async () 
   const h = await createHarness([
     baseChat(),
   ], {
-    workspaceMissing: true,
+    workspaceMembers: ['p1'], workspaceMissing: true,
     childEvents: numberedHistory(completedRound(1, 'q1', 'a1')),
   })
   try {
@@ -1415,7 +1431,7 @@ test('lost native archive acknowledgement is recovered once, and archived cold r
 test('archived or missing source keeps owned sidechat read-only and preserves snapshot and confirmed return receipts', async () => {
   const history = numberedHistory(completedRound(1, 'q1', 'a1'))
   const h = await createHarness([baseChat()], {
-    nativeLifecycle: true, childEvents: history, deliveryQueue: true,
+    workspaceMembers: ['p1'], nativeLifecycle: true, childEvents: history, deliveryQueue: true,
   })
   try {
     const preview = await h.call('promotePreview', lifecycleRequest)
@@ -1597,6 +1613,95 @@ test('cold Host rechecks persisted receipt for the exact row and keeps unproven 
     assert.deepEqual(cold.workspaces[0].sessionIds, ['saved-1'])
     assert.equal(cold.events.has('saved-1'), true)
   } finally { await cold.cleanup() }
+})
+
+const documentUpload = { name: '附件.txt', data: Buffer.from('qa-document-bytes').toString('base64') }
+const attachmentStore = {
+  async admitEncodedFile({ name, data }) {
+    return { name, attachmentId: 'sha256:' + createHash('sha256').update(data, 'base64').digest('hex') }
+  },
+  async admitPromptContent(content) { return content },
+}
+
+test('first attachment receipt requires the same stored object and never re-activates', async () => {
+  const h = await createHarness([], { activationReceiptLost: true, attachments: attachmentStore })
+  const input = { sidechatId: 'a1', sourceSessionId: 'p1', question: 'read', attachments: [documentUpload] }
+  try {
+    await assert.rejects(h.call('create', input), /创建未确认/)
+    const pending = (await h.call('list', {})).chats[0]
+    const block = h.events.get(pending.childId).at(-1).data.inserted[0].content[1]
+    const ref = block.attachment.attachmentId
+    block.attachment.attachmentId = 'other'
+    assert.equal((await h.call('retry', input)).chat.status, 'creating')
+    block.attachment.attachmentId = ref
+    assert.equal((await h.call('retry', input)).chat.status, 'child')
+    assert.equal((await h.call('create', input)).childId, pending.childId)
+    await assert.rejects(h.call('create', { ...input, attachments: [] }), /另一条问题/)
+    assert.equal(h.calls.activation, 1)
+    assert.ok(!JSON.stringify(await h.call('list', {})).includes(documentUpload.data))
+  } finally { await h.cleanup() }
+})
+
+test('attachment followup lost receipt checks without uploading again and rejects different bytes', async () => {
+  const h = await createHarness([baseChat()], { dropFollowupReceipt: true, attachments: attachmentStore })
+  try {
+    const payload = { ...followupRequest, attachments: [documentUpload] }
+    assert.equal((await h.call('followup', payload)).status, 'unknown')
+    await assert.rejects(h.call('followup', { ...payload, attachments: [{ ...documentUpload, data: 'YWJj' }] }), /待核对/)
+    assert.deepEqual(await h.call('followup', { ...followupRequest, checkOnly: true }), {
+      status: 'accepted', messageId: 'followup-1',
+    })
+    assert.equal(h.calls.continuations.length, 1)
+    assert.equal(h.calls.followup.length, 0)
+  } finally { await h.cleanup() }
+})
+
+test('reject invalid file submissions, foreign references and unavailable services before child creation', async () => {
+  const h = await createHarness([])
+  const create = attachments => h.call('create', { sidechatId: 'a1', sourceSessionId: 'p1', question: 'read', attachments })
+  try {
+    for (const input of [[{ name: 'x', attachment: { attachmentId: 'foreign' } }],
+      [{ ...documentUpload, name: '../x' }], [{ ...documentUpload, data: 'not base64' }], Array(9).fill(documentUpload)]) {
+      await assert.rejects(create(input), /附件无效/)
+    }
+    assert.equal((await create([documentUpload])).status, 'not-submitted')
+    assert.equal(h.calls.activation, 0)
+    assert.deepEqual((await h.call('list', {})).chats, [])
+  } finally { await h.cleanup() }
+})
+
+test('no declared vision support never submits a text-only substitute', async () => {
+  const h = await createHarness([], { attachments: attachmentStore })
+  try {
+    const result = await h.call('create', { sidechatId: 'a1', sourceSessionId: 'p1', question: 'read',
+      attachments: [{ name: 'a.png', mediaType: 'image/png', data: 'YWJj' }] })
+    assert.equal(result.status, 'not-submitted')
+    assert.match(result.message, /不支持图片/)
+    assert.equal(h.calls.activation, 0)
+  } finally { await h.cleanup() }
+})
+
+test('rc.1 activation receipt binds the exact relay, parent and file to the original inbox entry', async () => {
+  const h = await createHarness([], { activationReceiptLost: true, attachments: attachmentStore })
+  const input = { sidechatId: 'relay', sourceSessionId: 'p1', question: 'read', attachments: [documentUpload] }
+  try {
+    await assert.rejects(h.call('create', input), /创建未确认/)
+    const pending = (await h.call('list', {})).chats[0]
+    const msg = h.events.get(pending.childId).at(-1).data.inserted[0]
+    const retry = () => h.call('retry', { sidechatId: input.sidechatId })
+    msg.source = { kind: 'agent-message', form: 'relay', senderSessionId: 'other' }
+    msg.content.unshift({ type: 'text', text: 'Agent lead sent a message: ' })
+    assert.equal((await retry()).chat.status, 'creating')
+    msg.source.senderSessionId = 'p1'
+    msg.content[0].text = 'not the native envelope'
+    assert.equal((await retry()).chat.status, 'creating')
+    msg.content[0].text = 'Agent lead sent a message: '
+    const attachment = msg.content.pop()
+    assert.equal((await retry()).chat.status, 'creating')
+    msg.content.push(attachment)
+    assert.equal((await retry()).chat.activationMessageId, msg.id)
+    assert.equal(h.calls.activation, 1)
+  } finally { await h.cleanup() }
 })
 
 let failed = 0
