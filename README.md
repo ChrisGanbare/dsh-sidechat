@@ -4,20 +4,20 @@
 
 ## 支持版本
 
-Windows 版 DeepSeek Harness Desktop `0.2.2-rc.5` 和 `0.3.0-rc.1`。
+Windows 版 DeepSeek Harness Desktop `0.2.2-rc.5`、`0.3.0-rc.1` 和 `0.3.0-rc.2`。
 
 ## 安装
 
 在 DSH 插件管理中添加以下 Git 来源，然后启用「侧边聊天」。
 
 ```text
-git+https://github.com/ChrisGanbare/dsh-sidechat.git#v0.3.1
+git+https://github.com/ChrisGanbare/dsh-sidechat.git#v0.3.2
 ```
 
 也可以使用命令行安装同一版本。
 
 ```powershell
-dsh plugin --profile desktop add git+https://github.com/ChrisGanbare/dsh-sidechat.git#v0.3.1
+dsh plugin --profile desktop add git+https://github.com/ChrisGanbare/dsh-sidechat.git#v0.3.2
 ```
 
 ## 发起侧边聊天
@@ -31,7 +31,7 @@ dsh plugin --profile desktop add git+https://github.com/ChrisGanbare/dsh-sidecha
 
 PNG、JPEG、WebP 和 GIF 图片需模型支持图片输入。文档由宿主保存原件，助手按需读取，能否解析取决于可用工具和权限。
 
-在 DSH 0.3.0-rc.1 中，发送首问后可从输入区或加号菜单选择当前侧边聊天的模型和推理等级。加号菜单里的「下载日志」会导出当前侧边聊天的 ZIP。侧边聊天不支持手动压缩。点击访问模式可查看当前沙箱和审批状态，不能在子会话中切换权限。下方的上下文百分比表示已用比例，点击可查看明细。
+在 DSH 0.3.0-rc.1 和 0.3.0-rc.2 中，发送首问后可从输入区或加号菜单选择当前侧边聊天的模型和推理等级。加号菜单里的「下载日志」会导出当前侧边聊天的 ZIP。侧边聊天不支持手动压缩。点击访问模式可查看当前沙箱和审批状态，不能在子会话中切换权限。下方的上下文百分比表示已用比例，点击可查看明细。
 
 ## 关页、停止、归档和恢复
 
