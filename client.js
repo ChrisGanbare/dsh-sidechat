@@ -154,7 +154,7 @@ window.__ModuleLoader__.load({
       },
       toolbarAction: {
         display: 'inline-flex', alignItems: 'center', flex: 'none', boxSizing: 'border-box',
-        fontFamily: 'inherit', lineHeight: 'inherit',
+        fontFamily: 'var(--dsw-font-family, sans-serif)', lineHeight: '18px', fontWeight: 400,
       },
       toolbarButton: {
         border: '1px solid var(--dsw-alias-border-l2, #d8d4ca)', borderRadius: '7px',
@@ -248,6 +248,22 @@ window.__ModuleLoader__.load({
     }
 
     const composerCss = `
+      .dsh-sc-record {
+        display: flex; align-items: center; gap: 12px; min-width: 0; width: 100%;
+        box-sizing: border-box; padding: 10px 12px; min-height: 42px;
+        background: transparent; border: 1px solid var(--dsw-alias-border-l2);
+        border-radius: 10px; text-align: start; cursor: pointer;
+        font: 400 13px/20px var(--dsw-font-family, sans-serif);
+        color: var(--dsw-alias-label-primary);
+      }
+      .dsh-sc-record:enabled:hover { background: var(--dsw-alias-interactive-bg-hover); }
+      .dsh-sc-record:focus-visible { outline: 2px solid Highlight; outline-offset: 2px; }
+      .dsh-sc-record:disabled { cursor: default; opacity: .65; }
+      .dsh-sc-record-title { flex: 1; min-width: 0; overflow-wrap: anywhere; }
+      .dsh-sc-record-action {
+        flex: none; color: var(--dsw-alias-label-secondary); font-size: 12px; line-height: 18px;
+      }
+      .dsh-sc-record:enabled:is(:hover, :focus-visible) .dsh-sc-record-action { color: inherit; }
       .dsh-sc-selection {
         display: inline-flex; align-items: stretch; max-width: 100%; box-sizing: border-box;
         color: var(--dsw-alias-label-primary, CanvasText); background: var(--dsw-alias-bg-layer-1, Canvas);
@@ -1898,13 +1914,6 @@ window.__ModuleLoader__.load({
 
     const toolbarActionStyle = { ...styles.toolbarButton, ...styles.toolbarAction, justifyContent: 'center' }
 
-    function newSidechatAction(parentId, replaceTab) {
-      return {
-        id: 'new', label: newSidechatLabel,
-        onClick: () => openDraft(parentId, '', replaceTab === undefined ? undefined : { replaceTab }),
-      }
-    }
-
     function actionButton({ id, label, onClick, disabled }, beforeAction) {
       return h('button', {
         key: id, type: 'button', 'data-sidechat-action': id, style: toolbarActionStyle, disabled,
@@ -2160,18 +2169,18 @@ window.__ModuleLoader__.load({
       const renderRow = chat => {
         const canOpen = canOpenChild(chat)
         return h('button', {
-          key: chat.sidechatId, type: 'button', style: styles.guideCard, disabled: !canOpen,
+          key: chat.sidechatId, type: 'button', className: 'dsh-sc-record', disabled: !canOpen,
           onClick: () => {
             rememberChild(chat)
             open(childAddress(chat.childId, parentId, chat.sidechatId))
           },
         },
-        h('span', { style: { flex: 1, overflowWrap: 'anywhere' } }, chat.title),
-        h('span', null, !canOpen ? '创建待确认' : chat.lifecycle === 'archived' ? '查看归档' : '打开侧边聊天'),
+        h('span', { className: 'dsh-sc-record-title' }, chat.title),
+        h('span', { className: 'dsh-sc-record-action' }, !canOpen ? '创建待确认' : chat.lifecycle === 'archived' ? '查看归档' : '打开侧边聊天'),
         )
       }
       return h('div', { style: styles.tab },
-        h('div', { style: { padding: 12, overflow: 'auto', display: 'grid', gap: 8 } },
+        h('div', { style: { padding: 10, overflow: 'auto', display: 'grid', gap: 6, font: '400 13px/20px var(--dsw-font-family, sans-serif)' } },
           error !== '' ? h('div', { role: 'status', style: styles.row },
             h('span', { style: styles.error }, error),
             h('button', { type: 'button', style: styles.toolbarButton, onClick: () => setRefresh(refresh + 1) }, '重试'),
@@ -2180,7 +2189,7 @@ window.__ModuleLoader__.load({
           chats !== null && rows.length === 0 && visibleDrafts.length === 0
             ? h('div', { style: styles.statusLine }, '此主会话暂无侧边聊天。') : null,
           ...visibleDrafts.map(draft => h('button', {
-            key: draft.sidechatId, type: 'button', style: styles.guideCard,
+            key: draft.sidechatId, type: 'button', className: 'dsh-sc-record',
             onClick: () => {
               const address = draftAddress(draft.sidechatId)
               if (!tabIsOpen(parentId, address)) {
@@ -2189,8 +2198,8 @@ window.__ModuleLoader__.load({
               }
               open(address)
             },
-          }, h('span', { style: { flex: 1 } }, typeof draft.title === 'string'
-            ? draft.title.replace(/^侧聊 (?=[1-9]\d*$)/u, draftTitlePrefix) : '侧边聊天'), h('span', null, '草稿'))),
+          }, h('span', { className: 'dsh-sc-record-title' }, typeof draft.title === 'string'
+            ? draft.title.replace(/^侧聊 (?=[1-9]\d*$)/u, draftTitlePrefix) : '侧边聊天'), h('span', { className: 'dsh-sc-record-action' }, '草稿'))),
           ...rows.filter(chat => chat.lifecycle !== 'archived').map(renderRow),
           archived.length === 0 ? null : h('details', null,
             h('summary', { style: { ...styles.statusLine, cursor: 'pointer' } }, `已归档侧边聊天（${archived.length}）`),
@@ -2437,7 +2446,7 @@ window.__ModuleLoader__.load({
             void showPreview()
           } } : null
       const stop = lifecycle.actions.find(action => action?.id === 'stop')
-      const primary = [stop, newSidechatAction(value.parentId), snapshotAction].filter(Boolean)
+      const primary = [stop, snapshotAction].filter(Boolean)
       const actions = [...primary, ...lifecycle.actions.filter(action => action !== stop), resultsAvailable ? delivery : null].filter(Boolean)
       const saveDialogOpen = preview !== null && writable
       const savedStatus = saved ? `已保存至 ${workspaceLabel(overview)}` + (range === '' ? '' : ` · ${range}`) : ''
@@ -2661,7 +2670,7 @@ window.__ModuleLoader__.load({
         )
       }
       if (value.kind === 'draft') {
-        return pane(h(SidechatActionRow, { actions: [newSidechatAction(value.sourceSessionId)] }), h(DraftShell, {
+        return pane(h(DraftShell, {
           draft: value, onClose: closeTab, visible: info.tab.visible,
           replaceWithChild: async child => {
             const reference = currentCtx.sessions.retain({
@@ -2682,8 +2691,7 @@ window.__ModuleLoader__.load({
         }))
       }
       if (value.kind === 'history') {
-        return pane(h(SidechatActionRow, { actions: [newSidechatAction(value.parentId, info.tab.id)] }),
-          h(SourceHistory, { parentId: value.parentId, tab: info.tab }))
+        return pane(h(SourceHistory, { parentId: value.parentId, tab: info.tab }))
       }
       if (value.kind === 'unavailable') {
         return pane(

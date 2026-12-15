@@ -11,19 +11,19 @@ Windows 版 DeepSeek Harness Desktop `0.2.2-rc.5`、`0.3.0-rc.1` 和 `0.3.0-rc.2
 在 DSH 插件管理中添加以下 Git 来源，然后启用「侧边聊天」。
 
 ```text
-git+https://github.com/ChrisGanbare/dsh-sidechat.git#v0.3.2
+git+https://github.com/ChrisGanbare/dsh-sidechat.git#panel-0.3.2
 ```
 
 也可以使用命令行安装同一版本。
 
 ```powershell
-dsh plugin --profile desktop add git+https://github.com/ChrisGanbare/dsh-sidechat.git#v0.3.2
+dsh plugin --profile desktop add git+https://github.com/ChrisGanbare/dsh-sidechat.git#panel-0.3.2
 ```
 
 ## 发起侧边聊天
 
 - **划词**后选「添加到对话」可引用到主会话。选「在侧边聊天中提问」会将选文加入当前同源侧边聊天的输入框。没有打开可用的侧边聊天时，会新建带引用的草稿。可逐条移除引用，已输入的问题会保留。
-- **直接新建**可用主会话输入区或右侧栏开始页的「新建侧边聊天」。也可打开主会话头部的「侧边聊天记录」，在记录页发起。
+- **直接新建**可用主会话输入区或右侧栏开始页的「新建侧边聊天」。从主会话头部的「侧边聊天记录」可重新打开已有聊天或草稿。
 - **发送问题**会打开该侧边聊天。还没有消息的主会话需先发出一条消息。侧边聊天默认参考打开草稿时来源会话最近一轮已完成对话。
 - **在侧边聊天内划词**后选「添加到对话」，选文会与已输入的追问一起留在侧边聊天草稿，确认后再发送。
 
